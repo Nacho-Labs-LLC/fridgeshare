@@ -26,10 +26,11 @@
             <button id="import-button" type="button">Import</button>
             <button id="reset-button" type="button">Reset</button>
             <button id="tray-style-button" type="button" title="Change tray style" aria-label="Change tray style">Tray Style</button>
-            <button id="tray-toggle" class="kit-tray__toggle" type="button" aria-expanded="true" aria-label="Collapse tray" title="Collapse tray">^</button>
+
           </div>
         </div>
         <div class="kit-tray__body">
+          <div class="kit-tray__dismiss"><button id="tray-toggle" type="button" aria-label="Close tray" title="Close tray">×</button></div>
           <div id="panel-letters" class="kit-tray__panel" role="tabpanel" data-panel="letters">
             <div id="magnet-style-selector" class="magnet-style-selector" role="group" aria-label="Magnet style"></div>
             <div id="magnet-size-selector" class="size-selector" role="group" aria-label="Magnet size"></div>
@@ -53,7 +54,7 @@
           </div>
           <div id="panel-boards" class="kit-tray__panel is-hidden" role="tabpanel" data-panel="boards">
             <button id="add-board-button" type="button" class="kit-action-btn">Add Whiteboard</button>
-            <span class="kit-hint">Double-click the board to draw on it</span>
+            <span class="kit-hint">Tap the pencil to draw. Tap Done when you’re finished.</span>
           </div>
           <div id="panel-surface" class="kit-tray__panel is-hidden" role="tabpanel" data-panel="surface">
             <div id="surface-theme-selector" class="surface-theme-selector" role="group" aria-label="Fridge surface theme"></div>
@@ -68,10 +69,12 @@
     </main>
 
     <script src="/src/emoji-data.js"></script>
+    <script src="/src/fridge-bounds.js"></script>
     <script src="/src/fridge-items.js"></script>
     <script src="/src/fridge-themes.js"></script>
     <script src="/src/fridge-storage.js"></script>
     <script src="/src/fridge-canvas.js"></script>
+    <script src="/src/fridge-access.js"></script>
     <script src="/src/app-fridge.js"></script>
   </body>
 </html>

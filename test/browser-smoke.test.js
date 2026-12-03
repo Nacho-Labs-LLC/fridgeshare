@@ -68,6 +68,10 @@ async function runFridgeBootstrap({
       addEventListener: (name, callback) => {
         listeners[name] = callback;
       },
+      FridgeAccess: class {
+        constructor() { this.access = { role: 'viewer', capabilities: { editItems: false } }; }
+        async refresh() {}
+      },
       FridgeCanvas: class {
         constructor(element, options) {
           canvasCalls.push({ element, options });
@@ -108,7 +112,7 @@ test("self-host directory is served at root", async () => {
   assert.match(response.headers.get("content-security-policy"), /connect-src 'self'/);
   assert.doesNotMatch(response.headers.get("content-security-policy"), /https:\/\/unpkg\.com/);
   assert.match(text, /<div id="board-list"/);
-  assert.deepEqual(scriptSources(text), ["/src/app-selfhost.js"]);
+  assert.deepEqual(scriptSources(text), ["/src/fridge-bounds.js", "/src/fridge-access.js", "/src/app-selfhost.js"]);
 });
 
 test("quick board route is not part of the self-host product", async () => {
@@ -150,10 +154,12 @@ test("named board route uses root-relative assets", async () => {
   assert.deepEqual(stylesheetHrefs(text), ["/styles.css"]);
   assert.deepEqual(scriptSources(text), [
     "/src/emoji-data.js",
+    "/src/fridge-bounds.js",
     "/src/fridge-items.js",
     "/src/fridge-themes.js",
     "/src/fridge-storage.js",
     "/src/fridge-canvas.js",
+    "/src/fridge-access.js",
     "/src/app-fridge.js",
   ]);
 });
@@ -178,14 +184,14 @@ test("all browser scripts referenced by the board page are served as JavaScript"
   }
 });
 
-test("fridge board script preserves case-sensitive edit tokens", async () => {
+test("fridge board script never accepts URL credentials", async () => {
   const source = await fs.readFile(path.join(__dirname, "..", "src", "app-fridge.js"), "utf8");
 
-  assert.doesNotMatch(source, /location\.hash[^;]+toLowerCase\(\)/);
-  assert.match(source, /\^\[a-z0-9_-\]\{24,96\}\$\/i/);
+  assert.doesNotMatch(source, /editToken|location\.hash|location\.search/);
+  assert.match(source, /FridgeAccess/);
 });
 
-test("fridge board bootstrap uses named board hash tokens without changing case", async () => {
+test("fridge board bootstrap ignores named board hash credentials", async () => {
   const editToken = "AbCdEfGhIjKlMnOpQrStUvWx";
   const result = await runFridgeBootstrap({
     pathname: "/b/Kitchen-Board",
@@ -195,10 +201,11 @@ test("fridge board bootstrap uses named board hash tokens without changing case"
 
   assert.equal(result.fetchCalls[0].url, "/api/bootstrap?path=%2Fb%2FKitchen-Board");
   assert.equal(result.canvasCalls[0].options.fridgeId, "kitchen-board");
-  assert.equal(result.canvasCalls[0].options.editToken, editToken);
+  assert.equal(result.canvasCalls[0].options.editToken, undefined);
+  assert.equal(result.canvasCalls[0].options.access.role, 'viewer');
   assert.deepEqual(plainObject(result.persistenceCalls[0]), {
     boardId: "kitchen-board",
-    editToken,
+    generation: null,
     endpoint: "/custom/boards",
   });
 });

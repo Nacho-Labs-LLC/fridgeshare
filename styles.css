@@ -1,3 +1,47 @@
+.access-bar { position: fixed; z-index: 70; top: 12px; left: 12px; right: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; pointer-events: none; }
+.access-bar > * { pointer-events: auto; background: #fffef8; color: #1f2522; border: 1px solid #bcc8be; border-radius: 10px; padding: 10px 14px; min-height: 44px; font: 600 15px system-ui; }
+.item-project-link { position: fixed; z-index: 25; transform: translateX(-50%); min-height: 44px; padding: 10px; border-radius: 8px; background: #fffef8; color: #164c85; font: 600 14px system-ui; box-shadow: 0 2px 6px #0002; }
+#role-indicator { display: inline-flex; align-items: center; }
+.pin-dialog { border: 1px solid #aebcaf; border-radius: 18px; padding: 24px; width: min(440px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow: auto; background: #fffef8; color: #1f2522; box-shadow: 0 16px 60px #0003; }
+.pin-dialog::backdrop { background: #14201888; }
+.pin-dialog label, #instance-pin-form label { display: grid; gap: 7px; font: 600 16px system-ui; margin: 16px 0; }
+.pin-dialog input, .pin-dialog select, .pin-dialog button, #instance-pin-form input, #instance-pin-form button { width: 100%; min-height: 48px; font: 18px system-ui; padding: 10px 12px; border-radius: 8px; border: 1px solid #9bad9e; }
+.pin-dialog input[type=password] { font-size: 26px; letter-spacing: .25em; }
+.pin-dialog button, #instance-pin-form button { cursor: pointer; background: #e4eddf; }
+.pin-dialog h2 { margin-top: 0; }
+.dialog-actions { display: flex; gap: 12px; }
+#pin-error, #settings-error { color: #9c2020; }
+#item-lock-list { display: grid; gap: 10px; }
+#board-pin-form { margin-top: 24px; border-top: 1px solid #ccd6cd; }
+.demo-notice { position: fixed; top: 64px; left: 12px; right: 12px; width: fit-content; max-width: calc(100vw - 24px); box-sizing: border-box; z-index: 65; padding: 8px 12px; border-radius: 8px; background: #fffef8e8; font: 12px/1.4 system-ui; }
+.directory-page .directory-shell { padding-top: 90px; }
+:focus-visible { outline: 3px solid #215fa3; outline-offset: 3px; }
+@media (max-width: 650px) { .access-bar { gap: 5px; } .access-bar > * { font-size: 13px; padding: 8px; } .demo-notice { top: 110px; } .directory-page .directory-shell { padding-top: 140px; } }
+
+/* Screen-space touch controls never shrink with board zoom. */
+#touch-item-actions {
+  position: fixed; z-index: 45; display: flex; flex-wrap: wrap; align-items: center;
+  gap: 6px; padding: 8px; overflow: auto; border: 1px solid #aabdaf;
+  border-radius: 18px; background: #fffef8f5; color: #1f352b;
+  box-shadow: 0 5px 22px #203e2929; backdrop-filter: blur(12px);
+}
+#touch-item-actions button, #touch-item-actions a {
+  min-width: 44px; min-height: 44px; padding: 10px 14px; border-radius: 11px;
+  border: 1px solid #c6d3c7; background: #edf3e9; color: #203c30;
+  font: 600 14px/1.2 system-ui; cursor: pointer; touch-action: manipulation;
+}
+#touch-item-actions a { display: inline-flex; align-items: center; color: #164c85; text-decoration: underline; }
+#touch-item-actions button:last-child { background: #fff3ea; }
+#touch-item-actions button:active { background: #d8e7d3; }
+#touch-item-actions label { display: grid; gap: 4px; font: 600 13px system-ui; }
+#touch-item-actions input { min-height: 44px; width: min(190px, 48vw); }
+#touch-item-actions[data-rotation-armed="true"] { border: 2px solid #b66a13; }
+#touch-item-actions[data-rotation-armed="true"]::before {
+  content: 'Rotation ready · add a second finger'; flex-basis: 100%;
+  padding: 4px; font: 600 13px system-ui; color: #8c4b06;
+}
+canvas { -webkit-touch-callout: none; }
+
 :root {
   color-scheme: light;
   --fridge-white: #f6f8f4;
@@ -878,9 +922,48 @@ a:focus-visible,
   background: rgba(250, 252, 249, 0.96);
   box-shadow: 0 4px 18px rgba(31, 37, 34, 0.22);
   backdrop-filter: blur(8px);
-  z-index: 20;
+  /* Layer order: canvas < project links (25) < note textarea (50) < edit toolbars
+     < demo notice (65) < access bar (70) < dialogs. */
+  z-index: 55;
+  max-width: calc(100vw - 16px);
+  box-sizing: border-box;
+  flex-wrap: wrap;
+  justify-content: center;
   pointer-events: auto;
   user-select: none;
+}
+
+.draw-toolbar__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px;
+  color: #1f7a5c;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.draw-toolbar__label::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #1f7a5c;
+  box-shadow: 0 0 0 3px rgba(31, 122, 92, 0.2);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .draw-toolbar {
+    animation: draw-toolbar-in 140ms ease-out;
+  }
+}
+
+@keyframes draw-toolbar-in {
+  from {
+    opacity: 0;
+  }
 }
 
 .draw-toolbar__color {
@@ -934,13 +1017,155 @@ a:focus-visible,
   transform: translateY(1px);
 }
 
+/* Collapsible "How to use" legend. */
+.help-legend {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  z-index: 66; /* above the demo notice (65), below the access bar (70) and dialogs */
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.help-legend > * {
+  pointer-events: auto;
+}
+
+.help-legend__button {
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid #bcc8be;
+  border-radius: 22px;
+  background: #fffef8;
+  color: #1f2522;
+  font: 600 14px system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.help-legend__button[aria-expanded="true"] {
+  border-color: #1f7a5c;
+  background: #e9f4ee;
+}
+
+.help-legend__button:focus-visible {
+  outline: 2px solid #1f7a5c;
+  outline-offset: 2px;
+}
+
+.help-legend__panel {
+  box-sizing: border-box;
+  width: min(360px, calc(100vw - 24px));
+  max-height: calc(100dvh - 140px);
+  overflow: auto;
+  padding: 12px 14px;
+  border: 1px solid #bcc8be;
+  border-radius: 12px;
+  background: #fffef8;
+  color: #1f2522;
+  box-shadow: 0 8px 28px rgba(31, 37, 34, 0.25);
+  font: 13px/1.4 system-ui, sans-serif;
+}
+
+.help-legend__panel[hidden] {
+  display: none;
+}
+
+.help-legend__panel h2 {
+  margin: 0 0 6px;
+  font-size: 15px;
+}
+
+.help-legend__panel ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.help-legend__panel li + li {
+  margin-top: 6px;
+}
+
+/* Sticky note corner resize handle: a 44px touch target around a small visible grip. */
+.note-resize-handle {
+  position: fixed;
+  z-index: 51; /* above the note textarea (50) it sits on */
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  transform: translate(-50%, -50%);
+  cursor: nwse-resize;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.note-resize-handle::before {
+  content: "";
+  position: absolute;
+  inset: 11px;
+  border-radius: 50%;
+  border: 2px solid #ffffff;
+  background:
+    linear-gradient(135deg, transparent 44%, #ffffff 44% 56%, transparent 56%),
+    #1f7a5c;
+  box-shadow: 0 1px 4px rgba(31, 37, 34, 0.35);
+}
+
+.note-resize-handle[data-limit="min"]::before,
+.note-resize-handle[data-limit="max"]::before,
+.note-resize-handle[data-limit="mixed"]::before {
+  background:
+    linear-gradient(135deg, transparent 44%, #ffffff 44% 56%, transparent 56%),
+    #b8561b;
+}
+
+.note-resize-handle:focus-visible {
+  outline: 2px solid #1f7a5c;
+  outline-offset: -4px;
+  border-radius: 50%;
+}
+
+.note-resize-handle.is-resizing::before {
+  box-shadow: 0 0 0 5px rgba(31, 122, 92, 0.25), 0 1px 4px rgba(31, 37, 34, 0.35);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .note-resize-handle::before {
+    transition: box-shadow 120ms ease-out, background-color 120ms ease-out;
+  }
+}
+
+/* Primary Done action, focus rings and touch sizing come last so they win over the bases above. */
 .draw-toolbar__action--done {
-  background: rgba(31, 37, 34, 0.09);
-  border-color: rgba(31, 37, 34, 0.26);
+  min-width: 56px;
+  min-height: 36px;
+  border-color: #1f7a5c;
+  background: #1f7a5c;
+  color: #ffffff;
 }
 
 .draw-toolbar__action--done:hover {
-  background: rgba(31, 37, 34, 0.15);
+  background: #186247;
+}
+
+.draw-toolbar__action:focus-visible,
+.draw-toolbar__color:focus-visible {
+  outline: 2px solid #1f7a5c;
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .draw-toolbar__color {
+    width: 34px;
+    height: 34px;
+  }
+
+  .draw-toolbar__action {
+    min-height: 40px;
+  }
 }
 
 @media (max-width: 720px) {
@@ -1020,14 +1245,15 @@ a:focus-visible,
 
 .directory-create {
   display: grid;
-  grid-template-columns: 1.3fr 1fr 1fr auto;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: 8px;
   margin-bottom: 22px;
 }
 
 .directory-create input,
+.directory-create select,
 .directory-create button {
-  height: 40px;
+  min-height: 48px;
   border: 1px solid rgba(31, 37, 34, 0.16);
   border-radius: 6px;
   padding: 0 12px;
@@ -1126,4 +1352,426 @@ a:focus-visible,
   .board-row__actions > * {
     flex: 1 1 128px;
   }
+}
+
+/* === Touch-first tray collection ===
+   Shared geometry stays separate from materials. The original shelf, corner,
+   paint wells and floating pill retain their silhouettes; the lab materials use
+   the real application controls, never demo-page markup. */
+.kit-tray {
+  --tray-key: 56px;
+  --tray-tap: 56px;
+  --tray-accent: #267666;
+  /* Canvas project links must never float above creation controls. */
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  max-width: 100vw;
+  max-height: min(50dvh, 470px);
+  color: #28332d;
+  background: #faf8ef;
+  border-color: #aab8ac;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.kit-tray__bar {
+  flex: 0 0 auto;
+  min-width: 0;
+  gap: 8px;
+  padding: 8px;
+  align-items: center;
+}
+.kit-tray__tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 6px;
+  padding: 3px;
+}
+.kit-tray__tab {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex: 1 0 auto;
+  min-width: var(--tray-tap);
+  min-height: var(--tray-tap);
+  padding: 8px 14px;
+  font-size: 14px;
+  font-weight: 750;
+  background: #fffdf6;
+  border-color: #b7c0b3;
+  border-radius: 12px;
+  white-space: nowrap;
+}
+.kit-tray__tab.is-active {
+  background: #e2efe4;
+  border-color: var(--tray-accent);
+  box-shadow: inset 0 -4px 0 var(--tray-accent);
+}
+.kit-tray__utils {
+  flex: 0 0 auto;
+  gap: 6px;
+}
+.kit-tray__utils #tray-toggle {
+  width: var(--tray-tap);
+  min-width: var(--tray-tap);
+  height: var(--tray-tap);
+  min-height: var(--tray-tap);
+  border-radius: 12px;
+  font-size: 20px;
+  color: #28332d;
+  background: #fffdf6;
+  border: 1px solid #aab8ac;
+}
+.kit-tray__body {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: 12px;
+  scroll-padding: 12px;
+}
+.kit-tray__panel { gap: 10px; min-width: 0; }
+.kit-tray .alphabet-buttons {
+  grid-template-columns: repeat(auto-fill, minmax(var(--tray-key), 1fr));
+  gap: 8px;
+}
+.kit-tray .alphabet-buttons button {
+  min-width: var(--tray-key);
+  height: var(--tray-key);
+  font-size: 23px;
+  border-radius: 10px;
+  color: #292c29;
+}
+.kit-tray :is(.magnet-style-selector, .paper-style-selector, .photo-style-selector, .size-selector, .emoji-category-bar) {
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 0 0 8px;
+}
+.kit-tray :is(.magnet-style-selector, .paper-style-selector, .photo-style-selector, .size-selector, .emoji-category-bar) button,
+.kit-tray .kit-action-btn {
+  min-width: var(--tray-tap);
+  min-height: var(--tray-tap);
+  height: auto;
+  padding: 10px 14px;
+  border-radius: 10px;
+  color: #28332d;
+  background: #fffef8;
+  font-size: 14px;
+  line-height: 1.25;
+}
+.kit-tray :is(.magnet-style-selector, .paper-style-selector, .photo-style-selector, .size-selector, .emoji-category-bar) button.is-active {
+  background: #e2efe4;
+  border-color: #267666;
+  box-shadow: inset 0 -3px 0 #267666;
+}
+
+.kit-tray .kit-hint { color: #536157; line-height: 1.4; }
+.kit-tray .emoji-grid {
+  grid-template-columns: repeat(auto-fill, minmax(var(--tray-key), 1fr));
+  gap: 8px;
+  max-height: none;
+  overflow: visible;
+}
+.kit-tray .emoji-grid button { height: var(--tray-key); font-size: 28px; background: #fffdf7; }
+.kit-tray button { touch-action: manipulation; }
+.kit-tray button:focus-visible { outline: 3px solid #165f9e; outline-offset: 2px; }
+.tray-tab-icon { display: none; flex: 0 0 auto; }
+.tray-tab-icon svg { width: 24px; height: 24px; }
+.kit-tray:is(.kit-tray--corner-chip, .kit-tray--pill-fan, .kit-tray--toybox, .kit-tray--caddy, .kit-tray--dock) .tray-tab-icon { display: grid; place-items: center; }
+
+/* Original 1: warm enamel shelf, full-width and grounded. */
+.kit-tray:not([class*="kit-tray--"]), .kit-tray--classic {
+  border-top: 4px solid #abc4b1;
+  background: linear-gradient(#fffdf5, #f0f0e6);
+  box-shadow: 0 -5px 22px #243e2926, inset 0 2px 0 #fff;
+}
+
+/* Original 2: the right-hand category column and a left-opening compartment. */
+.kit-tray--corner-chip {
+  left: auto; right: 0; bottom: 0;
+  width: auto;
+  flex-direction: row-reverse;
+  max-height: min(76dvh, 690px);
+  border-radius: 22px 0 0 0;
+  background: #edf3e8;
+  box-shadow: -5px -4px 20px #2d49352a;
+}
+.kit-tray--corner-chip .kit-tray__bar {
+  width: 78px;
+  flex-direction: column;
+  padding: 8px;
+  gap: 8px;
+  border-left: 1px solid #b6c8b5;
+  overflow: visible;
+}
+.kit-tray--corner-chip .kit-tray__tabs { flex-direction: column; flex: 0 0 auto; gap: 6px; overflow: visible; }
+.kit-tray--corner-chip .kit-tray__tab {
+  width: 56px; height: 56px; min-width: 56px;
+  font-size: 0; padding: 0; border-radius: 15px;
+}
+.kit-tray--corner-chip .kit-tray__tab::after { content: none; }
+.kit-tray--corner-chip .kit-tray__utils { margin: auto 0 0; padding: 0; }
+.kit-tray--corner-chip .kit-tray__body { width: min(410px, calc(100vw - 78px)); flex: 1 1 auto; max-height: none; background: #fffdf5; }
+
+/* Original 3: right-anchored paint wells and a substantial enamel lip. */
+.kit-tray--paint-shelf {
+  width: min(740px, 82vw);
+  background: linear-gradient(175deg, #fffdf5, #e8efe4);
+  border-radius: 22px 0 0 0;
+  box-shadow: -6px -6px 24px #263e3229, inset 0 -5px 0 #a2b69c;
+}
+.kit-tray--paint-shelf .kit-tray__bar { padding: 10px 10px 0; align-items: flex-end; border-bottom: 3px solid #abc0a4; }
+.kit-tray--paint-shelf .kit-tray__tab { padding: 8px 12px; border-radius: 14px 14px 0 0; background: #f0e9d8; bottom: 0; }
+.kit-tray--paint-shelf .kit-tray__tab.is-active { background: #fffef8; box-shadow: inset 0 4px 0 #df9c44; }
+.kit-tray--paint-shelf .kit-tray__body { max-height: none; padding: 14px; }
+
+/* Original 4: an airy floating pill bar, with a separate rounded card above. */
+.kit-tray--pill-fan {
+  left: auto; right: 14px; bottom: max(14px, env(safe-area-inset-bottom, 0px));
+  width: min(510px, calc(100vw - 28px));
+  gap: 8px; padding: 0;
+  background: transparent; border: 0; box-shadow: none;
+}
+.kit-tray--pill-fan .kit-tray__bar { padding: 6px; border-radius: 99px; background: #fffdf5; border: 1px solid #b8c6b6; }
+.kit-tray--pill-fan .kit-tray__tabs { gap: 4px; }
+.kit-tray--pill-fan .kit-tray__tab {
+  width: 56px; height: 56px; min-width: 56px;
+  border-radius: 50%; padding: 0; font-size: 0;
+}
+.kit-tray--pill-fan .kit-tray__tab::after { content: none; }
+.kit-tray--pill-fan .kit-tray__tab.is-active { background: #ffe5b6; border-color: #c69a54; box-shadow: inset 0 -3px 0 #c69a54; }
+.kit-tray--pill-fan .kit-tray__utils #tray-toggle { border-radius: 50%; }
+.kit-tray--pill-fan .kit-tray__body { order: -1; max-height: none; background: #fffdf5; border-radius: 22px; }
+
+/* Lab material colours are local to the tabs, never the fridge surface. */
+.kit-tray :is([data-tab="letters"]) { --tab-color: #ffc933; }
+.kit-tray :is([data-tab="notes"]) { --tab-color: #69c7a3; }
+.kit-tray :is([data-tab="photos"]) { --tab-color: #7dbaf0; }
+.kit-tray :is([data-tab="emoji"]) { --tab-color: #efa1cc; }
+.kit-tray :is([data-tab="boards"]) { --tab-color: #b69be3; }
+.kit-tray :is([data-tab="surface"]) { --tab-color: #f7bd80; }
+.kit-tray:is(.kit-tray--toybox, .kit-tray--caddy, .kit-tray--dock) .kit-tray__tab {
+  flex-direction: column; gap: 3px; padding: 6px 8px; font-size: 12px;
+}
+.kit-tray:is(.kit-tray--toybox, .kit-tray--caddy, .kit-tray--dock) .kit-tray__tab::before {
+  content: none;
+}
+
+/* Lab A: compact coral molded-plastic case, generous buttons inside. */
+.kit-tray--toybox {
+  left: 50%; right: auto; bottom: max(10px, env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%); width: min(940px, calc(100vw - 20px));
+  padding: 5px; border: 2px solid #592d40; border-radius: 26px;
+  background: linear-gradient(#ff8669, #ef593c);
+  box-shadow: inset 0 4px 0 #ffffff66, inset 0 -5px 0 #a832283d, 0 5px 0 #592d40;
+}
+.kit-tray--toybox .kit-tray__bar { padding: 5px; border: 0; }
+.kit-tray--toybox .kit-tray__tab {
+  color: #332541; border: 1px solid #6a354e;
+  background: linear-gradient(#ffffff55, #ffffff00), var(--tab-color);
+  border-radius: 15px 15px 10px 10px;
+  box-shadow: inset 0 3px 0 #ffffff77, inset 0 -4px 0 #00000020, 0 2px 0 #713344;
+}
+.kit-tray--toybox .kit-tray__tab.is-active { outline: 2px solid #fff8e6; outline-offset: 1px; box-shadow: inset 0 -5px 0 #633452; }
+.kit-tray--toybox .kit-tray__utils #tray-toggle { background: #ffd058; border-color: #6a354e; border-radius: 50%; box-shadow: inset 0 -4px 0 #a5793233; }
+.kit-tray--toybox .kit-tray__body {
+  margin: 3px; border-radius: 17px;
+  background: #fff6dd radial-gradient(#725b3720 1px, transparent 1.5px) 0 0 / 14px 14px;
+  box-shadow: inset 0 3px 0 #65322d20;
+}
+.kit-tray--toybox .alphabet-buttons button { border-radius: 15px; box-shadow: inset 0 3px 0 #ffffff77, inset 0 -4px 0 #0002, 0 3px 0 #70494466; }
+
+/* Lab B: birch caddy with paper dividers; bottom drawer is the safe default. */
+.kit-tray--caddy {
+  left: 0; right: 0; bottom: 0;
+  padding: 5px;
+  background: repeating-linear-gradient(92deg, #ecd3a4 0 9px, #e2c590 9px 11px, #ecd3a4 11px 21px);
+  border: 2px solid #bb955d;
+  border-radius: 20px 20px 0 0;
+  box-shadow: inset 0 0 0 3px #c9a366, 0 -4px 18px #543a2433;
+}
+.kit-tray--caddy .kit-tray__bar { border: 0; }
+.kit-tray--caddy .kit-tray__tab { color: #3a2d1e; background: #fffaf0; border: 1px solid #796449; border-radius: 10px 10px 0 0; box-shadow: inset 0 5px 0 var(--tab-color); }
+.kit-tray--caddy .kit-tray__tab.is-active { background: #fff; border-color: #1f6f6a; box-shadow: inset 0 6px 0 var(--tab-color), inset 0 -3px 0 #1f6f6a; }
+.kit-tray--caddy .kit-tray__body { background: #fffaf0 repeating-linear-gradient(transparent 0 27px, #2a9d8f22 27px 28px); border: 1px solid #796449; border-radius: 10px; }
+.kit-tray--caddy .alphabet-buttons button { border-radius: 8px 6px 9px 5px; }
+
+/* Lab C: dark dock, coloured magnet pucks and a cream compartment above. */
+.kit-tray--dock {
+  left: 50%; right: auto; bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%); width: min(620px, calc(100vw - 20px));
+  padding: 6px; gap: 8px; border: 1px solid #373046; border-radius: 30px;
+  background: linear-gradient(#393348, #211e2d);
+  box-shadow: inset 0 2px 0 #ffffff33, 0 8px 24px #18122266;
+}
+.kit-tray--dock .kit-tray__bar { padding: 0; border: 0; }
+.kit-tray--dock .kit-tray__tab { background: transparent; border: 0; border-radius: 18px; color: #f4f1fb; }
+.kit-tray--dock .tray-tab-icon {
+  width: 38px; height: 38px; border-radius: 50%;
+  color: #332541;
+  background: radial-gradient(circle at 34% 25%, #ffffffaa, #ffffff00 65%), var(--tab-color);
+  box-shadow: inset 0 -4px 4px #0003, 0 3px 4px #0006;
+}
+.kit-tray--dock .kit-tray__tab.is-active { box-shadow: inset 0 -3px 0 var(--tab-color); background: #ffffff12; }
+.kit-tray--dock .kit-tray__tab.is-active .tray-tab-icon { outline: 2px solid #fff8e6; outline-offset: 2px; }
+.kit-tray--dock .kit-tray__utils #tray-toggle { background: #4c435f; color: #fff8e6; border-color: #776d89; border-radius: 50%; }
+.kit-tray--dock .kit-tray__body { order: -1; background: #f7f3ea; border: 1px solid #cfc7b9; border-top: 5px solid #e0ab55; border-radius: 23px; }
+.kit-tray--dock .alphabet-buttons button { border-radius: 50%; box-shadow: inset 0 3px 3px #fff8, inset 0 -4px 5px #0003, 0 3px 4px #0003; }
+.kit-tray--dock button:focus-visible { outline-color: #e0ab55; }
+
+@media (min-width: 700px) and (min-height: 600px) {
+  .kit-tray--caddy {
+    left: auto; right: 0; bottom: max(12px, env(safe-area-inset-bottom, 0px));
+    width: min(470px, 58vw); height: min(740px, calc(100dvh - 100px));
+    max-height: calc(100dvh - 100px); flex-direction: row;
+    border-radius: 22px 0 0 22px; padding: 10px 8px 10px 0;
+  }
+  .kit-tray--caddy .kit-tray__bar { flex-direction: column; width: 88px; padding: 4px; }
+  .kit-tray--caddy .kit-tray__tabs { flex: 0 0 auto; flex-direction: column; gap: 7px; overflow: visible; width: 100%; }
+  .kit-tray--caddy .kit-tray__tab { min-height: 66px; border-radius: 12px 0 0 12px; box-shadow: inset 6px 0 0 var(--tab-color); }
+  .kit-tray--caddy .kit-tray__tab.is-active { box-shadow: inset 6px 0 0 var(--tab-color), inset 0 -3px 0 #1f6f6a; }
+  .kit-tray--caddy .kit-tray__utils { margin: auto 0 0; }
+  .kit-tray--caddy .kit-tray__body { max-height: none; width: 0; }
+  .kit-tray--caddy.is-collapsed { width: 88px; height: auto; }
+}
+
+/* Narrow / short: keep every category and collapse control visible. The
+   compartment scrolls instead of shrinking alphabet keys or losing last rows. */
+@media (max-width: 699px), (max-height: 599px) {
+  .kit-tray {
+    --tray-tap: 48px; --tray-key: 48px;
+    max-height: 50dvh;
+  }
+  .kit-tray__bar { padding: 5px; gap: 4px; }
+  .kit-tray__tabs { gap: 3px; padding: 3px; overflow: visible; }
+  .kit-tray__tab { flex: 1 1 0; min-width: 0; padding: 6px 3px; font-size: 12px; }
+  .kit-tray__utils { gap: 0; }
+  .kit-tray__body { padding: 10px; }
+  .kit-tray--paint-shelf { width: min(700px, 100vw); }
+  .kit-tray--paint-shelf .kit-tray__bar { padding: 5px 5px 0; }
+  .kit-tray--paint-shelf .kit-tray__tab { padding: 6px 3px; font-size: 12px; }
+  .kit-tray--pill-fan { right: 8px; bottom: max(8px, env(safe-area-inset-bottom, 0px)); width: min(510px, calc(100vw - 16px)); }
+  .kit-tray--pill-fan .kit-tray__bar { padding: 4px; }
+  .kit-tray--pill-fan .kit-tray__tab { width: auto; min-width: 0; height: 48px; }
+  .kit-tray--toybox { padding: 3px; }
+  .kit-tray--toybox .kit-tray__bar { padding: 3px; }
+  .kit-tray:is(.kit-tray--toybox, .kit-tray--caddy, .kit-tray--dock) .kit-tray__tab { padding: 5px 1px; font-size: 11px; }
+  .kit-tray--corner-chip {
+    left: 0; right: 0; width: auto; flex-direction: column;
+    border-radius: 18px 18px 0 0; max-height: 50dvh;
+  }
+  .kit-tray--corner-chip .kit-tray__bar { flex-direction: row; width: auto; padding: 5px; gap: 4px; border-left: 0; }
+  .kit-tray--corner-chip .kit-tray__tabs { flex: 1 1 auto; flex-direction: row; gap: 3px; }
+  .kit-tray--corner-chip .kit-tray__tab { width: auto; min-width: 0; height: 48px; }
+  .kit-tray--corner-chip .kit-tray__utils { flex-direction: row; margin: 0; }
+  .kit-tray--corner-chip .kit-tray__body { width: auto; max-height: none; }
+}
+@media (max-width: 359px) {
+  .kit-tray { --tray-tap: 44px; }
+  .kit-tray__tab { font-size: 11px; }
+  .kit-tray--toybox, .kit-tray--dock { width: calc(100vw - 12px); }
+  .kit-tray--pill-fan { width: calc(100vw - 12px); right: 6px; }
+  .kit-tray--pill-fan .kit-tray__tab, .kit-tray--corner-chip .kit-tray__tab { height: 44px; }
+  .kit-tray--dock .tray-tab-icon { width: 32px; height: 32px; }
+}
+/* A collapsed tray always wins over material/layout display declarations. */
+.kit-tray__utils:empty { display: none; }
+.kit-tray__dismiss {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 8px;
+  background: var(--panel);
+}
+.kit-tray__dismiss #tray-toggle {
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 1px solid #aab8ac;
+  border-radius: 50%;
+  background: #fffdf6;
+  color: #28332d;
+  font-size: 26px;
+  line-height: 1;
+  cursor: pointer;
+}
+.kit-tray.is-collapsed .kit-tray__body { display: none !important; }
+
+/* Settings is a native modal: no display declaration on the dialog itself, so
+   closed dialogs and hidden access-controlled utility buttons remain hidden. */
+.board-save-status {
+  position: fixed; top: 18px; left: 12px; z-index: 66;
+  max-width: 116px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; pointer-events: none;
+}
+#appearance-button {
+  position: fixed; top: 12px; right: 12px; z-index: 72;
+  width: 56px; height: 56px; padding: 0;
+  border: 1px solid #9cad9b; border-radius: 50%;
+  background: #fffdf5; color: #2a4539;
+  box-shadow: 0 3px 8px #20362922;
+  font-size: 26px; cursor: pointer;
+}
+.help-legend { right: 80px; z-index: 71; }
+.help-legend__button { min-height: 56px; }
+.help-legend__panel { width: min(360px, calc(100vw - 24px)); max-height: calc(100dvh - 100px); }
+body:has(#appearance-button) .access-bar { left: 140px; right: 224px; }
+#appearance-dialog {
+  width: min(700px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 24px);
+  margin: auto; padding: 22px;
+  overflow: auto; overscroll-behavior: contain;
+  border: 1px solid #9dad98; border-radius: 24px;
+  background: #fffaf0; color: #28332d;
+  box-shadow: 0 20px 70px #15251b66;
+  scroll-padding: 14px;
+}
+#appearance-dialog::backdrop { background: #15251b88; backdrop-filter: blur(3px); }
+.appearance-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; position: sticky; top: 0; z-index: 2; background: #fffaf0; padding-bottom: 10px; }
+#appearance-dialog h2 { margin: 0; font-size: 24px; }
+#appearance-dialog h3 { margin: 0 0 12px; font-size: 17px; }
+.appearance-section { padding: 18px 0; border-top: 1px solid #d8ddcc; }
+.appearance-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+#appearance-dialog button {
+  min-height: 56px; min-width: 44px; height: auto;
+  padding: 12px; border: 1px solid #a9b6a3; border-radius: 12px;
+  background: #fffef8; color: #28332d;
+  font: 600 15px/1.35 system-ui, sans-serif;
+  cursor: pointer; white-space: normal;
+}
+#appearance-dialog .appearance-options button { text-align: left; }
+#appearance-dialog button[aria-pressed="true"], #appearance-dialog .surface-theme-selector button.is-active {
+  border: 2px solid #267666; background: #e2efe4; box-shadow: inset 0 -3px 0 #267666;
+}
+#appearance-dialog .appearance-close { min-width: 56px; flex: 0 0 auto; background: #fffaf0; }
+#appearance-dialog .appearance-actions { display: flex; flex-wrap: wrap; margin: 0; gap: 10px; }
+#appearance-dialog .surface-theme-selector { gap: 10px; }
+#appearance-dialog .surface-theme-selector button { flex: 1 1 140px; }
+#appearance-dialog button:focus-visible, #appearance-button:focus-visible { outline: 3px solid #165f9e; outline-offset: 3px; }
+#appearance-dialog button:disabled { opacity: .5; cursor: not-allowed; }
+@media (max-width: 799px) {
+  #appearance-button { width: 48px; height: 48px; right: 8px; top: 8px; }
+  .board-save-status { top: 18px; left: 8px; max-width: calc(100vw - 205px); }
+  .help-legend { right: 64px; top: 8px; }
+  .help-legend__button { min-height: 48px; padding: 0 10px; font-size: 13px; }
+  .help-legend__panel { position: fixed; right: 12px; top: 64px; }
+  body:has(#appearance-button) .access-bar { top: 64px; left: 8px; right: 8px; }
+  body:has(#appearance-button) .demo-notice { top: 116px; left: 8px; max-width: calc(100vw - 16px); }
+  #appearance-dialog { padding: 14px; border-radius: 18px; }
+  #appearance-dialog h2 { font-size: 21px; }
+  #appearance-dialog button { min-height: 48px; font-size: 14px; }
+}
+@media (max-height: 450px) {
+  #appearance-dialog { max-height: calc(100dvh - 16px); padding: 12px 18px; }
+  .appearance-section { padding: 12px 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kit-tray *, #appearance-dialog *, #appearance-button { animation: none !important; transition: none !important; }
 }

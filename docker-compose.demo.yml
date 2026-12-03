@@ -1,0 +1,52 @@
+# Dedicated PUBLIC SANDBOX only. Build this checkout; this is not a published image.
+# Requires an existing private network shared with your Nginx proxy and its exact
+# socket addresses. No host ports or household data/credentials are mounted.
+services:
+  fridge-demo:
+    build:
+      context: .
+      dockerfile: Dockerfile.demo
+    image: fridgeshare-demo:local
+    user: "1000:1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 768m
+    cpus: "1.0"
+    pids_limit: 64
+    restart: unless-stopped
+    expose:
+      - "4173"
+    environment:
+      NODE_ENV: production
+      PORT: "4173"
+      NODE_OPTIONS: --max-old-space-size=192
+      FRIDGE_DEMO: "1"
+      FRIDGE_DEMO_DATA_DIR: /data
+      # Optional public-demo analytics; both values must be set to enable it.
+      FRIDGE_ANALYTICS_SITE_ID: "${FRIDGE_ANALYTICS_SITE_ID:-}"
+      FRIDGE_ANALYTICS_ORIGIN: "${FRIDGE_ANALYTICS_ORIGIN:-}"
+      FRIDGE_MAX_UPLOAD_BYTES: "4194304"
+      FRIDGE_UPLOAD_QUOTA_BYTES: "67108864"
+      FRIDGE_UPLOAD_QUOTA_FILES: "128"
+      FRIDGE_MAX_IMAGE_PIXELS: "16000000"
+      FRIDGE_MAX_ACTIVE_REQUESTS: "32"
+      FRIDGE_MAX_ACTIVE_MUTATIONS: "8"
+      FRIDGE_TRUST_PROXY: "1"
+      FRIDGE_TRUSTED_PROXIES: "${FRIDGE_DEMO_TRUSTED_PROXIES:?Set exact socket IPs of your header-sanitizing proxy}"
+    tmpfs:
+      - /data:rw,noexec,nosuid,nodev,size=96m,uid=1000,gid=1000,mode=0700
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,uid=1000,gid=1000,mode=0700
+    networks:
+      - demo-proxy
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+networks:
+  demo-proxy:
+    external: true
+    name: "${FRIDGE_DEMO_PROXY_NETWORK:?Set the existing private Nginx proxy network}"

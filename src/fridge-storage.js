@@ -9,6 +9,7 @@
       savedAt: new Date().toISOString(),
       theme: typeof (state && state.theme) === "string" ? state.theme : "classic-white",
       items: Array.isArray(state && state.items) ? state.items : [],
+      bounds: window.FridgeBounds ? window.FridgeBounds.normalizeBounds(state && state.bounds, state && state.items) : state && state.bounds,
       ...extras,
     };
   }
@@ -56,9 +57,10 @@
   }
 
   class BoardPersistence {
-    constructor({ boardId, fridgeId = "", editToken = "", endpoint = "/api/boards", uploadEndpoint = "/api/selfhost/uploads" }) {
+    constructor({ boardId, fridgeId = "", session = "", generation = null, endpoint = "/api/boards", uploadEndpoint = "/api/selfhost/uploads" }) {
       this.boardId = boardId || fridgeId;
-      this.editToken = editToken;
+      this.session = session;
+      this.generation = generation;
       this.endpoint = endpoint.replace(/\/$/, "");
       this.uploadEndpoint = uploadEndpoint;
       this.kind = "remote";
@@ -69,7 +71,7 @@
     }
 
     async load() {
-      const response = await fetch(this.url, { headers: { Accept: "application/json" } });
+      const response = await fetch(this.url, { headers: { Accept: "application/json", ...this.writeHeaders() } });
       if (response.status === 404) {
         return null;
       }
@@ -89,7 +91,7 @@
           Accept: "application/json",
           ...this.writeHeaders(),
         },
-        body: JSON.stringify({ baseRevision, opId, clientId, ops }),
+        body: JSON.stringify({ baseRevision, opId, clientId, ops, generation: this.generation }),
       });
 
       const parsed = await parseJsonResponse(response);
@@ -101,7 +103,7 @@
 
     async loadChanges(sinceRevision) {
       const response = await fetch(`${this.url}/changes?since=${encodeURIComponent(sinceRevision || 0)}`, {
-        headers: { Accept: "application/json" },
+        headers: { Accept: "application/json", ...this.writeHeaders() },
       });
       const parsed = await parseJsonResponse(response);
       if (!response.ok) {
@@ -111,7 +113,7 @@
     }
 
     async save(state) {
-      const extras = { id: this.boardId };
+      const extras = { id: this.boardId, generation: this.generation };
       if (Number.isSafeInteger(state && state.baseRevision)) {
         extras.baseRevision = state.baseRevision;
       }
@@ -146,7 +148,7 @@
     }
 
     writeHeaders() {
-      return this.editToken ? { "X-Fridge-Edit-Token": this.editToken } : {};
+      return this.session ? { "X-Fridge-Session": this.session } : {};
     }
 
     async uploadImage(file) {
@@ -160,6 +162,7 @@
         method: "POST",
         headers: {
           "Content-Type": file.type || "application/octet-stream",
+          ...(this.generation !== null ? { "X-Fridge-Generation": String(this.generation) } : {}),
           Accept: "application/json",
           ...this.writeHeaders(),
         },

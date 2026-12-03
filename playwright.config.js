@@ -11,7 +11,7 @@ module.exports = defineConfig({
   reporter: [["list"], ["html", { open: "never", outputFolder: "playwright-report" }]],
   use: {
     browserName: "chromium",
-    ...(isCI ? {} : { channel: "msedge" }),
+    ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } } : (isCI ? {} : { channel: "msedge" })),
     headless: true,
     screenshot: "only-on-failure",
     trace: "retain-on-failure",

@@ -1,4 +1,7 @@
 .git
+.hermes
+test-results
+playwright-report
 .agents
 .claude
 .codex

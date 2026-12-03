@@ -14,7 +14,7 @@ test("board directory store creates, lists, touches, and deletes metadata", asyn
     const created = await store.create({ title: "Kitchen Board", slug: "Kitchen Board" });
     assert.equal(created.ok, true);
     assert.equal(created.board.slug, "kitchen-board");
-    assert.match(created.editToken, /^[a-zA-Z0-9_-]{24,}$/);
+    assert.equal(created.editToken, undefined);
 
     const boards = await store.list();
     assert.equal(boards.length, 1);

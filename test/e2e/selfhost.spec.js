@@ -5,7 +5,7 @@ const path = require("node:path");
 const { test, expect } = require("@playwright/test");
 
 const onePixelPng = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL6pQAAAABJRU5ErkJggg==",
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADUlEQVQImWP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==",
   "base64",
 );
 
@@ -14,31 +14,47 @@ process.env.FRIDGE_DATA_DIR = dataDir;
 process.env.BOARD_DIRECTORY_PATH = path.join(dataDir, "boards.json");
 process.env.FRIDGE_UPLOAD_DIR = path.join(dataDir, "uploads");
 
-const { server } = require("../../server/index.js");
+process.env.FRIDGE_SUPERADMIN_PIN = '00123456';
+process.env.FRIDGE_TEST_CONFIG = '0';
+process.env.FRIDGE_DEMO = '0';
+const {fork}=require('node:child_process');
+let child;
+
+async function unlock(page, instance = false) {
+  await page.getByRole('button', {name:'Unlock',exact:true}).click();
+  await page.getByLabel('8-digit PIN', {exact:true}).fill(instance ? '00123456' : '00001234');
+  await page.getByRole('button', {name:'Confirm unlock'}).click();
+  await expect(page.locator('#role-indicator')).toHaveText(instance ? 'Superadmin' : 'Admin');
+}
 
 let baseUrl;
 
 test.beforeAll(async () => {
   await fs.rm(dataDir, { recursive: true, force: true });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  baseUrl = `http://127.0.0.1:${server.address().port}`;
+  child=fork(path.join(__dirname,'../runtime/api-fixture.cjs'),{env:{...process.env},stdio:['ignore','pipe','pipe','ipc']});
+  baseUrl=await new Promise((resolve,reject)=>{child.once('message',m=>resolve(`http://127.0.0.1:${m.port}`));child.once('exit',code=>reject(new Error(`Server exited ${code}`)));});
 });
 
 test.afterAll(async () => {
-  await new Promise((resolve) => server.close(resolve));
+  if(child && child.exitCode===null){const exited=new Promise(r=>child.once('exit',r));child.kill();await exited;}
   await fs.rm(dataDir, { recursive: true, force: true });
 });
 
 test("a household can create an editable shared board from the directory", async ({ page }) => {
   const slug = `e2e-kitchen-${Date.now()}`;
   await page.goto(baseUrl);
+  await unlock(page, true);
+  await page.getByLabel('Board admin PIN', {exact:true}).fill('00001234');
+  await page.getByLabel('Board editor access', {exact:true}).selectOption('pin');
+  await page.getByLabel('Board editor PIN', {exact:true}).fill('00005678');
 
   await expect(page.getByRole("heading", { name: "FridgeShare" })).toBeVisible();
   await page.getByLabel("Board title").fill("E2E Kitchen");
   await page.getByLabel("Board slug").fill(slug);
   await page.getByRole("button", { name: "Create" }).click();
 
-  await expect(page).toHaveURL(new RegExp(`/b/${slug}#[A-Za-z0-9_-]{24,96}$`));
+  await expect(page).toHaveURL(new RegExp(`/b/${slug}$`));
+  await unlock(page);
   await expect(page.locator("#fridge-canvas")).toBeVisible();
   await expect(page.locator("#mode-pill")).toHaveText(/New|Saving|Saved/);
 
@@ -56,7 +72,7 @@ test("a household can create an editable shared board from the directory", async
   await viewer.goto(`${baseUrl}/b/${slug}`);
   await expect(viewer.locator("#mode-pill")).toHaveText(/^View only/);
   await viewer.getByRole("tab", { name: "Notes" }).click();
-  await expect(viewer.getByRole("button", { name: "Add Sticky Note" })).toHaveCount(0);
+  await expect(viewer.getByRole("button", { name: "Add Sticky Note" })).toBeHidden();
   await viewer.close();
 
   const persisted = await page.evaluate(async () => {
@@ -70,10 +86,15 @@ test("a household can create an editable shared board from the directory", async
 test("an editor reloads persisted work while a reloaded view link remains read-only", async ({ page }) => {
   const slug = `e2e-reload-${Date.now()}`;
   await page.goto(baseUrl);
+  await unlock(page, true);
+  await page.getByLabel('Board admin PIN', {exact:true}).fill('00001234');
+  await page.getByLabel('Board editor access', {exact:true}).selectOption('pin');
+  await page.getByLabel('Board editor PIN', {exact:true}).fill('00005678');
   await page.getByLabel("Board title").fill("E2E Reload");
   await page.getByLabel("Board slug").fill(slug);
   await page.getByRole("button", { name: "Create" }).click();
-  await expect(page).toHaveURL(new RegExp(`/b/${slug}#[A-Za-z0-9_-]{24,96}$`));
+  await expect(page).toHaveURL(new RegExp(`/b/${slug}$`));
+  await unlock(page);
   await expect(page.locator("#mode-pill")).toHaveText(/^Saved/);
 
   await page.getByRole("tab", { name: "Notes" }).click();
@@ -92,7 +113,7 @@ test("an editor reloads persisted work while a reloaded view link remains read-o
   }, noteId)).toBe(true);
 
   await page.reload();
-  await expect(page.locator("#mode-pill")).toHaveText(/^Saved/);
+  await expect(page.locator("#mode-pill")).toHaveText(/^View only/);
   await expect.poll(() => page.evaluate((id) => (
     window.openFridge.items.some((item) => item.id === id)
   ), noteId)).toBe(true);
@@ -102,21 +123,27 @@ test("an editor reloads persisted work while a reloaded view link remains read-o
   await viewer.reload();
   await expect(viewer.locator("#mode-pill")).toHaveText(/^View only/);
   await viewer.getByRole("tab", { name: "Notes" }).click();
-  await expect(viewer.getByRole("button", { name: "Add Sticky Note" })).toHaveCount(0);
+  await expect(viewer.getByRole("button", { name: "Add Sticky Note" })).toBeHidden();
   await viewer.close();
 });
 
 test("two editors receive saved changes from the other browser", async ({ page }) => {
   const slug = `e2e-sync-${Date.now()}`;
   await page.goto(baseUrl);
+  await unlock(page, true);
+  await page.getByLabel('Board admin PIN', {exact:true}).fill('00001234');
+  await page.getByLabel('Board editor access', {exact:true}).selectOption('pin');
+  await page.getByLabel('Board editor PIN', {exact:true}).fill('00005678');
   await page.getByLabel("Board title").fill("E2E Sync");
   await page.getByLabel("Board slug").fill(slug);
   await page.getByRole("button", { name: "Create" }).click();
-  await expect(page).toHaveURL(new RegExp(`/b/${slug}#[A-Za-z0-9_-]{24,96}$`));
+  await expect(page).toHaveURL(new RegExp(`/b/${slug}$`));
+  await unlock(page);
   await expect(page.locator("#mode-pill")).toHaveText(/New|Saving|Saved/);
 
   const peer = await page.context().newPage();
   await peer.goto(page.url());
+    await unlock(peer);
   await expect(peer.locator("#mode-pill")).toHaveText(/New|Saving|Saved/);
   await peer.getByRole("tab", { name: "Notes" }).click();
   await peer.getByRole("button", { name: "Add Sticky Note" }).click();
@@ -128,10 +155,15 @@ test("two editors receive saved changes from the other browser", async ({ page }
 test("an editor uploads a PNG whose served safe asset bytes are rendered on the shared board", async ({ page }) => {
   const slug = `e2e-photo-${Date.now()}`;
   await page.goto(baseUrl);
+  await unlock(page, true);
+  await page.getByLabel('Board admin PIN', {exact:true}).fill('00001234');
+  await page.getByLabel('Board editor access', {exact:true}).selectOption('pin');
+  await page.getByLabel('Board editor PIN', {exact:true}).fill('00005678');
   await page.getByLabel("Board title").fill("E2E Photo");
   await page.getByLabel("Board slug").fill(slug);
   await page.getByRole("button", { name: "Create" }).click();
-  await expect(page).toHaveURL(new RegExp(`/b/${slug}#[A-Za-z0-9_-]{24,96}$`));
+  await expect(page).toHaveURL(new RegExp(`/b/${slug}$`));
+  await unlock(page);
   await expect(page.locator("#mode-pill")).toHaveText(/^Saved/);
 
   await page.getByRole("tab", { name: "Photos" }).click();
@@ -170,16 +202,22 @@ test("an editor uploads a PNG whose served safe asset bytes are rendered on the 
 test("a stale editor can discard an imported overwrite and visibly recover the other editor's saved board", async ({ page, browser }) => {
   const slug = `e2e-conflict-${Date.now()}`;
   await page.goto(baseUrl);
+  await unlock(page, true);
+  await page.getByLabel('Board admin PIN', {exact:true}).fill('00001234');
+  await page.getByLabel('Board editor access', {exact:true}).selectOption('pin');
+  await page.getByLabel('Board editor PIN', {exact:true}).fill('00005678');
   await page.getByLabel("Board title").fill("E2E Conflict");
   await page.getByLabel("Board slug").fill(slug);
   await page.getByRole("button", { name: "Create" }).click();
-  await expect(page).toHaveURL(new RegExp(`/b/${slug}#[A-Za-z0-9_-]{24,96}$`));
+  await expect(page).toHaveURL(new RegExp(`/b/${slug}$`));
+  await unlock(page);
   await expect(page.locator("#mode-pill")).toHaveText(/^Saved/);
 
   const peerContext = await browser.newContext();
   const peer = await peerContext.newPage();
   try {
     await peer.goto(page.url());
+    await unlock(peer);
     await expect(peer.locator("#mode-pill")).toHaveText(/^Saved/);
     await peer.getByRole("tab", { name: "Notes" }).click();
     await peer.getByRole("button", { name: "Add Sticky Note" }).click();
@@ -189,6 +227,7 @@ test("a stale editor can discard an imported overwrite and visibly recover the o
       return board.items.filter((item) => item.type === "note").length;
     })).toBe(1);
 
+    await page.locator('#appearance-button').click();
     const conflictDialog = page.waitForEvent("dialog");
     const fileChooser = page.waitForEvent("filechooser");
     await page.getByRole("button", { name: "Import" }).click();
@@ -214,10 +253,15 @@ test("a stale editor can discard an imported overwrite and visibly recover the o
 test("dragging multiple objects and then panning keeps their world grouping intact", async ({ page }) => {
   const slug = `e2e-canvas-${Date.now()}`;
   await page.goto(baseUrl);
+  await unlock(page, true);
+  await page.getByLabel('Board admin PIN', {exact:true}).fill('00001234');
+  await page.getByLabel('Board editor access', {exact:true}).selectOption('pin');
+  await page.getByLabel('Board editor PIN', {exact:true}).fill('00005678');
   await page.getByLabel("Board title").fill("E2E Canvas");
   await page.getByLabel("Board slug").fill(slug);
   await page.getByRole("button", { name: "Create" }).click();
-  await expect(page).toHaveURL(new RegExp(`/b/${slug}#[A-Za-z0-9_-]{24,96}$`));
+  await expect(page).toHaveURL(new RegExp(`/b/${slug}$`));
+  await unlock(page);
   await expect(page.locator("#mode-pill")).toHaveText(/^Saved/);
 
   await page.getByRole("button", { name: "Add B magnet" }).click();
@@ -264,8 +308,7 @@ test("dragging multiple objects and then panning keeps their world grouping inta
   const noteStart = await clientPoint(noteId);
   assert.equal(await page.evaluate((id) => {
     const fridge = window.openFridge;
-    const rect = fridge.canvas.getBoundingClientRect();
-    const viewportPoint = { x: rect.width / 2, y: rect.height / 2 };
+    const viewportPoint = fridge.worldToViewport(fridge.items.find(item => item.id === id));
     return fridge.getTopItemAt(fridge.viewportToWorld(viewportPoint))?.id || "";
   }, noteId), noteId);
   await page.mouse.move(noteStart.x, noteStart.y);
@@ -373,10 +416,15 @@ test("dragging multiple objects and then panning keeps their world grouping inta
 test("an editor can use each non-photo creation tool, change the surface, and round-trip an export", async ({ page }) => {
   const slug = `e2e-tools-${Date.now()}`;
   await page.goto(baseUrl);
+  await unlock(page, true);
+  await page.getByLabel('Board admin PIN', {exact:true}).fill('00001234');
+  await page.getByLabel('Board editor access', {exact:true}).selectOption('pin');
+  await page.getByLabel('Board editor PIN', {exact:true}).fill('00005678');
   await page.getByLabel("Board title").fill("E2E Tools");
   await page.getByLabel("Board slug").fill(slug);
   await page.getByRole("button", { name: "Create" }).click();
-  await expect(page).toHaveURL(new RegExp(`/b/${slug}#[A-Za-z0-9_-]{24,96}$`));
+  await expect(page).toHaveURL(new RegExp(`/b/${slug}$`));
+  await unlock(page);
   await expect(page.locator("#mode-pill")).toHaveText(/^Saved/);
 
   await page.getByRole("button", { name: "Add C magnet" }).click();
@@ -391,7 +439,7 @@ test("an editor can use each non-photo creation tool, change the surface, and ro
   await page.getByRole("button", { name: "😀", exact: true }).click();
   await page.getByRole("tab", { name: "Boards" }).click();
   await page.getByRole("button", { name: "Add Whiteboard" }).click();
-  await page.getByRole("tab", { name: "Surface" }).click();
+  await page.locator('#appearance-button').click();
   await page.getByRole("button", { name: "Brushed Stainless" }).click();
 
   await expect.poll(() => page.evaluate(() => ({
@@ -441,10 +489,15 @@ test("an editor can use each non-photo creation tool, change the surface, and ro
 test("an editor can draw on a whiteboard and reload the saved stroke", async ({ page }) => {
   const slug = `e2e-drawing-${Date.now()}`;
   await page.goto(baseUrl);
+  await unlock(page, true);
+  await page.getByLabel('Board admin PIN', {exact:true}).fill('00001234');
+  await page.getByLabel('Board editor access', {exact:true}).selectOption('pin');
+  await page.getByLabel('Board editor PIN', {exact:true}).fill('00005678');
   await page.getByLabel("Board title").fill("E2E Drawing");
   await page.getByLabel("Board slug").fill(slug);
   await page.getByRole("button", { name: "Create" }).click();
-  await expect(page).toHaveURL(new RegExp(`/b/${slug}#[A-Za-z0-9_-]{24,96}$`));
+  await expect(page).toHaveURL(new RegExp(`/b/${slug}$`));
+  await unlock(page);
 
   await page.getByRole("tab", { name: "Boards" }).click();
   await page.getByRole("button", { name: "Add Whiteboard" }).click();
@@ -456,7 +509,19 @@ test("an editor can draw on a whiteboard and reload the saved stroke", async ({ 
     return { id: item.id, x: rect.left + point.x, y: rect.top + point.y };
   });
 
-  await page.mouse.dblclick(board.x, board.y);
+  const pencil = await page.evaluate((id) => {
+    const fridge = window.openFridge;
+    const item = fridge.items.find((candidate) => candidate.id === id);
+    const local = { x: item.width / 2 - 14, y: -item.height / 2 + 14 };
+    const world = {
+      x: item.x + local.x * Math.cos(item.rotation) - local.y * Math.sin(item.rotation),
+      y: item.y + local.x * Math.sin(item.rotation) + local.y * Math.cos(item.rotation),
+    };
+    const rect = fridge.canvas.getBoundingClientRect();
+    const point = fridge.worldToViewport(world);
+    return { x: rect.left + point.x, y: rect.top + point.y };
+  }, board.id);
+  await page.mouse.click(pencil.x, pencil.y);
   await expect(page.getByRole("toolbar", { name: "Drawing toolbar" })).toBeVisible();
   await page.getByRole("button", { name: "Blue marker" }).click();
   await page.mouse.move(board.x - 60, board.y - 20);
@@ -510,10 +575,15 @@ test("the local-only fridge persists browser state without calling the shared-bo
 test("a view-only link exposes no mutation controls and cannot alter the shared board", async ({ page }) => {
   const slug = `e2e-viewer-lock-${Date.now()}`;
   await page.goto(baseUrl);
+  await unlock(page, true);
+  await page.getByLabel('Board admin PIN', {exact:true}).fill('00001234');
+  await page.getByLabel('Board editor access', {exact:true}).selectOption('pin');
+  await page.getByLabel('Board editor PIN', {exact:true}).fill('00005678');
   await page.getByLabel("Board title").fill("E2E Viewer Lock");
   await page.getByLabel("Board slug").fill(slug);
   await page.getByRole("button", { name: "Create" }).click();
-  await expect(page).toHaveURL(new RegExp(`/b/${slug}#[A-Za-z0-9_-]{24,96}$`));
+  await expect(page).toHaveURL(new RegExp(`/b/${slug}$`));
+  await unlock(page);
   const initialState = await page.evaluate(async () => {
     const response = await fetch(`/api/boards/${location.pathname.split("/").pop()}`);
     return response.json();
@@ -565,14 +635,20 @@ test("a view-only link exposes no mutation controls and cannot alter the shared 
 test("reset preserves a board when cancelled and restores the starter board when confirmed", async ({ page }) => {
   const slug = `e2e-reset-${Date.now()}`;
   await page.goto(baseUrl);
+  await unlock(page, true);
+  await page.getByLabel('Board admin PIN', {exact:true}).fill('00001234');
+  await page.getByLabel('Board editor access', {exact:true}).selectOption('pin');
+  await page.getByLabel('Board editor PIN', {exact:true}).fill('00005678');
   await page.getByLabel("Board title").fill("E2E Reset");
   await page.getByLabel("Board slug").fill(slug);
   await page.getByRole("button", { name: "Create" }).click();
-  await expect(page).toHaveURL(new RegExp(`/b/${slug}#[A-Za-z0-9_-]{24,96}$`));
+  await expect(page).toHaveURL(new RegExp(`/b/${slug}$`));
+  await unlock(page);
   await page.getByRole("button", { name: "Add A magnet" }).click();
   await expect.poll(() => page.evaluate(() => window.openFridge.items.some((item) => item.type === "alphabet"))).toBe(true);
   const beforeCancel = await page.evaluate(() => window.openFridge.items.map((item) => item.id));
 
+  await page.locator('#appearance-button').click();
   page.once("dialog", (dialog) => dialog.dismiss());
   await page.getByRole("button", { name: "Reset" }).click();
   await expect.poll(() => page.evaluate(() => window.openFridge.items.map((item) => item.id))).toEqual(beforeCancel);
@@ -600,10 +676,15 @@ test("reset preserves a board when cancelled and restores the starter board when
 test("an exported mixed board restores through reset and import with remote persistence", async ({ page }) => {
   const slug = `e2e-backup-${Date.now()}`;
   await page.goto(baseUrl);
+  await unlock(page, true);
+  await page.getByLabel('Board admin PIN', {exact:true}).fill('00001234');
+  await page.getByLabel('Board editor access', {exact:true}).selectOption('pin');
+  await page.getByLabel('Board editor PIN', {exact:true}).fill('00005678');
   await page.getByLabel("Board title").fill("E2E Backup");
   await page.getByLabel("Board slug").fill(slug);
   await page.getByRole("button", { name: "Create" }).click();
-  await expect(page).toHaveURL(new RegExp(`/b/${slug}#[A-Za-z0-9_-]{24,96}$`));
+  await expect(page).toHaveURL(new RegExp(`/b/${slug}$`));
+  await unlock(page);
   await page.getByRole("button", { name: "Add Z magnet" }).click();
   await page.getByRole("tab", { name: "Notes" }).click();
   await page.getByRole("button", { name: "Add Sticky Note" }).click();
@@ -612,7 +693,7 @@ test("an exported mixed board restores through reset and import with remote pers
   await page.getByRole("tab", { name: "Emoji" }).click();
   await page.getByRole("button", { name: "Smileys" }).waitFor();
   await page.getByRole("button", { name: "😎", exact: true }).click();
-  await page.getByRole("tab", { name: "Surface" }).click();
+  await page.locator('#appearance-button').click();
   await page.getByRole("button", { name: "Retro Mint" }).click();
 
   await expect.poll(() => page.evaluate(() => ({
@@ -657,24 +738,58 @@ test("an exported mixed board restores through reset and import with remote pers
     return { theme: state.theme, items: state.items.map((item) => ({ type: item.type, text: item.text, label: item.label, emoji: item.emoji })) };
   })).toEqual(expected);
   await page.reload();
+  await page.waitForFunction(() => Boolean(window.openFridge));
   await expect.poll(() => page.evaluate(() => ({
     theme: window.openFridge.currentSurfaceTheme,
     items: window.openFridge.items.map((item) => ({ type: item.type, text: item.text, label: item.label, emoji: item.emoji })),
   }))).toEqual(expected);
 });
 
+test("instance PIN rotation loses elevation and board deletion requires a fresh unlock", async ({page,request}) => {
+  const grant=await (await request.post(`${baseUrl}/api/auth/unlock`,{data:{scope:'instance',pin:'00123456'}})).json();
+  const created=await request.post(`${baseUrl}/api/selfhost/boards`,{headers:{'X-Fridge-Session':grant.session},data:{slug:'delete-after-rotation',title:'Delete after rotation',adminPin:'00001234',editorMode:'open'}});
+  expect(created.ok()).toBeTruthy();
+  await page.goto(baseUrl);
+  await expect(page.getByRole('button',{name:'Create',exact:true})).toBeHidden();
+  await unlock(page,true);
+  await page.getByLabel('Current instance PIN',{exact:true}).fill('00123456');
+  await page.getByLabel('New instance PIN',{exact:true}).fill('00002222');
+  await page.getByRole('button',{name:'Change instance PIN',exact:true}).click();
+  await expect(page.locator('#role-indicator')).toHaveText('Viewer');
+  await page.getByRole('button',{name:'Unlock',exact:true}).click();
+  await page.getByLabel('8-digit PIN',{exact:true}).fill('00002222');
+  await page.getByRole('button',{name:'Confirm unlock'}).click();
+  await expect(page.locator('#role-indicator')).toHaveText('Superadmin');
+  const first=page.locator('.board-row').filter({hasText:'Delete after rotation'});
+  const href=await first.locator('a').getAttribute('href');
+  page.once('dialog',d=>d.accept());
+  await first.getByRole('button',{name:'Delete',exact:true}).click();
+  await expect(page.locator(`.board-row a[href="${href}"]`)).toHaveCount(0);
+  await expect(page.locator('#directory-status')).toHaveText('Board deleted.');
+  await page.getByLabel('Current instance PIN',{exact:true}).fill('00002222');
+  await page.getByLabel('New instance PIN',{exact:true}).fill('00123456');
+  await page.getByRole('button',{name:'Change instance PIN',exact:true}).click();
+  await expect(page.locator('#role-indicator')).toHaveText('Viewer');
+});
+
 test("a stale editor can explicitly overwrite the shared board with an imported backup", async ({ page, browser }) => {
   const slug = `e2e-force-overwrite-${Date.now()}`;
   await page.goto(baseUrl);
+  await unlock(page, true);
+  await page.getByLabel('Board admin PIN', {exact:true}).fill('00001234');
+  await page.getByLabel('Board editor access', {exact:true}).selectOption('pin');
+  await page.getByLabel('Board editor PIN', {exact:true}).fill('00005678');
   await page.getByLabel("Board title").fill("E2E Force Overwrite");
   await page.getByLabel("Board slug").fill(slug);
   await page.getByRole("button", { name: "Create" }).click();
-  await expect(page).toHaveURL(new RegExp(`/b/${slug}#[A-Za-z0-9_-]{24,96}$`));
+  await expect(page).toHaveURL(new RegExp(`/b/${slug}$`));
+  await unlock(page);
 
   const peerContext = await browser.newContext();
   const peer = await peerContext.newPage();
   try {
     await peer.goto(page.url());
+    await unlock(peer);
     await peer.getByRole("tab", { name: "Notes" }).click();
     await peer.getByRole("button", { name: "Add Sticky Note" }).click();
     await peer.locator("textarea.note-edit-overlay").press("Escape");
@@ -684,6 +799,7 @@ test("a stale editor can explicitly overwrite the shared board with an imported 
       return state.items.filter((item) => item.type === "note").length;
     })).toBe(1);
 
+    await page.locator('#appearance-button').click();
     const chooser = page.waitForEvent("filechooser");
     const conflict = page.waitForEvent("dialog");
     await page.getByRole("button", { name: "Import" }).click();

@@ -57,7 +57,7 @@ class BoardDirectoryStore {
     };
     data.boards.push(board);
     await this.writeData(data);
-    return { ok: true, board, editToken: randomToken() };
+    return { ok: true, board };
   }
 
   async touch(slug) {
@@ -126,9 +126,6 @@ function titleFromSlug(slug) {
   return slug.split("-").map((part) => part.slice(0, 1).toUpperCase() + part.slice(1)).join(" ");
 }
 
-function randomToken() {
-  return crypto.randomBytes(30).toString("base64url");
-}
 
 function isBoardRecord(value) {
   return Boolean(value && BOARD_SLUG_PATTERN.test(value.slug) && typeof value.title === "string");
@@ -138,6 +135,6 @@ module.exports = {
   BOARD_SLUG_PATTERN,
   BoardDirectoryStore,
   normalizeSlug,
-  randomToken,
+
   titleFromSlug,
 };

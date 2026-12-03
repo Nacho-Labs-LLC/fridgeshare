@@ -44,7 +44,7 @@ test("BoardPersistence uploads raw image files to the self-host upload endpoint"
 
   const persistence = new storage.BoardPersistence({
     boardId: "kitchen-board",
-    editToken: "abcdefghijklmnopqrstuvwxyz123456",
+    session: "abcdefghijklmnopqrstuvwxyz123456",
   });
   const uploaded = await persistence.uploadImage(file);
 
@@ -55,7 +55,7 @@ test("BoardPersistence uploads raw image files to the self-host upload endpoint"
   assert.equal(calls[0].options.body, file);
   assert.equal(calls[0].options.headers["Content-Type"], "image/png");
   assert.equal(calls[0].options.headers.Accept, "application/json");
-  assert.equal(calls[0].options.headers["X-Fridge-Edit-Token"], "abcdefghijklmnopqrstuvwxyz123456");
+  assert.equal(calls[0].options.headers["X-Fridge-Session"], "abcdefghijklmnopqrstuvwxyz123456");
 });
 
 test("BoardPersistence uploadImage propagates server errors", async () => {
@@ -67,7 +67,7 @@ test("BoardPersistence uploadImage propagates server errors", async () => {
 
   const persistence = new storage.BoardPersistence({
     boardId: "kitchen-board",
-    editToken: "abcdefghijklmnopqrstuvwxyz123456",
+    session: "abcdefghijklmnopqrstuvwxyz123456",
   });
 
   await assert.rejects(
@@ -89,14 +89,14 @@ test("BoardPersistence uploadImage accepts custom upload endpoints with query st
 
   const persistence = new storage.BoardPersistence({
     boardId: "kitchen board",
-    editToken: "",
+    session: "",
     uploadEndpoint: "/api/selfhost/uploads?source=test",
   });
 
   await persistence.uploadImage({ type: "image/webp" });
 
   assert.equal(calls[0].url, "/api/selfhost/uploads?source=test&boardId=kitchen%20board");
-  assert.equal(calls[0].options.headers["X-Fridge-Edit-Token"], undefined);
+  assert.equal(calls[0].options.headers["X-Fridge-Session"], undefined);
 });
 
 test("BoardPersistence saves patch operations to board endpoint", async () => {
@@ -112,7 +112,7 @@ test("BoardPersistence saves patch operations to board endpoint", async () => {
 
   const persistence = new storage.BoardPersistence({
     boardId: "kitchen-board",
-    editToken: "abcdefghijklmnopqrstuvwxyz123456",
+    session: "abcdefghijklmnopqrstuvwxyz123456",
   });
   const result = await persistence.saveOps({
     baseRevision: 3,
@@ -124,8 +124,25 @@ test("BoardPersistence saves patch operations to board endpoint", async () => {
   assert.equal(result.revision, 4);
   assert.equal(calls[0].url, "/api/boards/kitchen-board");
   assert.equal(calls[0].options.method, "PATCH");
-  assert.equal(calls[0].options.headers["X-Fridge-Edit-Token"], "abcdefghijklmnopqrstuvwxyz123456");
+  assert.equal(calls[0].options.headers["X-Fridge-Session"], "abcdefghijklmnopqrstuvwxyz123456");
   assert.deepEqual(JSON.parse(calls[0].options.body).ops, [{ type: "board.setTheme", theme: "classic-white" }]);
+});
+
+test("board writes carry demo generation and reads carry the memory session", async () => {
+  const calls = [];
+  const storage = loadFridgeStorage(async (url, options) => {
+    calls.push({ url, options });
+    return {ok:true, status:200, json:async () => ({items:[], revision:1, src:"/api/assets/test.png"})};
+  });
+  const persistence = new storage.BoardPersistence({boardId:"demo", session:"memory-only", generation:7});
+  await persistence.load();
+  await persistence.saveOps({opId:"one", ops:[]});
+  await persistence.save({items:[]});
+  await persistence.uploadImage({type:"image/png"});
+  assert.equal(calls[0].options.headers["X-Fridge-Session"], "memory-only");
+  assert.equal(JSON.parse(calls[1].options.body).generation, 7);
+  assert.equal(JSON.parse(calls[2].options.body).generation, 7);
+  assert.equal(calls[3].options.headers["X-Fridge-Generation"], "7");
 });
 
 test("BoardPersistence loads changes since a revision", async () => {

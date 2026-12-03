@@ -46,6 +46,9 @@
     { id: "jumbo",   label: "Jumbo",   width: 96,  height: 102 },
   ];
 
+  // Must match the server clamps in core/board-state.js.
+  const NOTE_LIMITS = { minWidth: 120, maxWidth: 400, minHeight: 100, maxHeight: 400 };
+
   const NOTE_SIZE_PRESETS = [
     { id: "small",    label: "Small",    width: 130, height: 130 },
     { id: "standard", label: "Standard", width: 176, height: 176 },
@@ -144,7 +147,7 @@
   }
 
   class FridgeItem {
-    constructor({ id, type, x, y, width, height, rotation = 0 }) {
+    constructor({ id, type, x, y, width, height, rotation = 0, locked = false, link = '' }) {
       this.id = id || randomItemId();
       this.type = type;
       this.x = x;
@@ -152,6 +155,8 @@
       this.width = width;
       this.height = height;
       this.rotation = rotation;
+      this.locked = locked === true;
+      this.link = typeof link === 'string' && /^https?:\/\//i.test(link) ? link : '';
       this.vx = 0;
       this.vy = 0;
       this.angularVelocity = 0;
@@ -172,24 +177,89 @@
 
     // Hit-test the delete button in local item coordinates.
     deleteContains(point) {
+      if (this.readOnly || !this.isHovered) return false;
       const local = this._toLocal(point);
-      const dcx = -this.width / 2 + 13;
+      const dcx = -this.width / 2 - 18;
       const dcy = -this.height / 2 + 13;
       return Math.sqrt((local.x - dcx) ** 2 + (local.y - dcy) ** 2) <= 14;
     }
 
-    // Draw the delete button. Call from inside beginDraw/endDraw.
-    _drawDeleteBtn(ctx) {
-      const cx = -this.width / 2 + 13;
-      const cy = -this.height / 2 + 13;
-      const alpha = this.isHovered ? 0.62 : 0.2;
+    // Keep hover continuous across the small gap between the item and its button.
+    deleteHoverContains(point) {
+      if (this.readOnly || !this.isHovered) return false;
+      const local = this._toLocal(point);
+      return local.x >= -this.width / 2 - 36 && local.x <= -this.width / 2 + 4
+        && Math.abs(local.y - (-this.height / 2 + 13)) <= 18;
+    }
+
+    // Shared edit toggle (pencil) used by sticky notes and whiteboards.
+    // Placed top-right; hit radius is generous and can be widened for touch.
+    editToggleContains(point, radius = 18) {
+      if (this.readOnly || !this.hasEditToggle) return false;
+      const local = this._toLocal(point);
+      const pcx = this.width / 2 - 14;
+      const pcy = -this.height / 2 + 14;
+      return Math.hypot(local.x - pcx, local.y - pcy) <= radius;
+    }
+
+    _drawEditToggle(ctx) {
+      if (this.readOnly || !this.hasEditToggle) return;
+      const active = this.isEditing === true;
+      const hot = this.pencilHover === true;
+      const target = active ? 1 : (hot ? 0.6 : (this.isHovered ? 0.25 : 0));
+      const reduced = typeof window !== "undefined" && window.matchMedia
+        && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const prev = this._pencilT || 0;
+      this._pencilT = reduced ? target : prev + (target - prev) * 0.3;
 
       ctx.save();
-      ctx.globalAlpha = alpha;
+      ctx.translate(this.width / 2 - 14, -this.height / 2 + 14);
+      ctx.globalAlpha = 0.6 + 0.4 * this._pencilT;
 
-      ctx.fillStyle = "rgba(160, 35, 18, 0.45)";
+      if (active) {
+        // Soft halo + solid accent make edit mode unmistakable.
+        ctx.fillStyle = "rgba(31, 122, 92, 0.22)";
+        ctx.beginPath();
+        ctx.arc(0, 0, 16, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = active ? "#1f7a5c" : (hot ? "rgba(255, 255, 255, 0.98)" : "rgba(255, 255, 255, 0.82)");
+      ctx.strokeStyle = active ? "#ffffff" : (hot ? "rgba(31, 122, 92, 0.9)" : "rgba(31, 37, 34, 0.35)");
+      ctx.lineWidth = active ? 2 : 1.5;
       ctx.beginPath();
-      ctx.arc(cx, cy, 9, 0, Math.PI * 2);
+      ctx.arc(0, 0, hot && !active ? 12 : 11, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Vector pencil (no emoji fonts): tip points down-left.
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = active ? "#ffffff" : "#2f3a35";
+      ctx.fillRect(-2.2, -6, 4.4, 8.5);
+      ctx.beginPath();
+      ctx.moveTo(-2.2, 3);
+      ctx.lineTo(2.2, 3);
+      ctx.lineTo(0, 6.8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = active ? "#1f7a5c" : "rgba(255, 255, 255, 0.9)";
+      ctx.fillRect(-2.2, -3.6, 4.4, 1.1);
+      ctx.restore();
+    }
+
+    // Draw the delete button. Call from inside beginDraw/endDraw.
+    _drawDeleteBtn(ctx) {
+      if (this.readOnly || !this.isHovered) return;
+      const cx = -this.width / 2 - 18;
+      const cy = -this.height / 2 + 13;
+
+      ctx.save();
+      ctx.globalAlpha = 1;
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+
+      ctx.fillStyle = "#b63a2a";
+      ctx.beginPath();
+      ctx.arc(cx, cy, 11, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.fillStyle = "rgba(255, 255, 255, 0.95)";
@@ -218,6 +288,28 @@
     }
 
     update(bounds) {
+      const explicit = Number.isFinite(bounds.minX) && Number.isFinite(bounds.minY)
+        && Number.isFinite(bounds.maxX) && Number.isFinite(bounds.maxY);
+      if (explicit && window.FridgeBounds) {
+        if (!this.isDragging) {
+          this.x += this.vx; this.y += this.vy; this.rotation += this.angularVelocity;
+          this.vx *= 0.9; this.vy *= 0.9; this.angularVelocity *= 0.88;
+        }
+        const point = window.FridgeBounds.constrainItem(this, bounds, 0);
+        const e = window.FridgeBounds.getItemExtents({ ...this, ...point });
+        const wallX = e.minX <= bounds.minX + 1e-7 || e.maxX >= bounds.maxX - 1e-7;
+        const wallY = e.minY <= bounds.minY + 1e-7 || e.maxY >= bounds.maxY - 1e-7;
+        if (point.x !== this.x || wallX) this.vx = 0;
+        if (point.y !== this.y || wallY) this.vy = 0;
+        Object.assign(this, point);
+        // Walls stop movement; never rebound a released item or undo its angle.
+        if (wallX || wallY) { this.angularVelocity = 0; this.bounce = 0; this.scale = 1; }
+        else if (!this.isDragging) {
+          this.bounce = this.bounce > 0.001 ? this.bounce * 0.74 : 0;
+          this.scale = 1 + Math.sin(this.bounce * Math.PI) * 0.035;
+        }
+        return;
+      }
       if (this.isDragging) {
         return;
       }
@@ -230,23 +322,31 @@
       this.vy *= 0.9;
       this.angularVelocity *= 0.88;
 
-      const halfWidth = this.width / 2;
-      const halfHeight = this.height / 2;
+      // Explicit world rectangles include rotated geometry. Keep the original
+      // unrotated, zero-origin contract for callers passing only width/height.
+      const cos = explicit ? Math.abs(Math.cos(this.rotation)) : 1;
+      const sin = explicit ? Math.abs(Math.sin(this.rotation)) : 0;
+      const halfWidth = (this.width * cos + this.height * sin) / 2;
+      const halfHeight = (this.height * cos + this.width * sin) / 2;
+      const minX = explicit ? Math.max(-100000, bounds.minX + halfWidth) : halfWidth;
+      const minY = explicit ? Math.max(-100000, bounds.minY + halfHeight) : halfHeight;
+      const maxX = explicit ? Math.min(100000, bounds.maxX - halfWidth) : bounds.width - halfWidth;
+      const maxY = explicit ? Math.min(100000, bounds.maxY - halfHeight) : bounds.height - halfHeight;
       const bounceLoss = -0.32;
 
-      if (this.x < halfWidth) {
-        this.x = halfWidth;
+      if (this.x < minX) {
+        this.x = minX;
         this.vx *= bounceLoss;
-      } else if (this.x > bounds.width - halfWidth) {
-        this.x = bounds.width - halfWidth;
+      } else if (this.x > maxX) {
+        this.x = maxX;
         this.vx *= bounceLoss;
       }
 
-      if (this.y < halfHeight) {
-        this.y = halfHeight;
+      if (this.y < minY) {
+        this.y = minY;
         this.vy *= bounceLoss;
-      } else if (this.y > bounds.height - halfHeight) {
-        this.y = bounds.height - halfHeight;
+      } else if (this.y > maxY) {
+        this.y = maxY;
         this.vy *= bounceLoss;
       }
 
@@ -270,11 +370,13 @@
       return {
         id: this.id,
         type: this.type,
-        x: Math.round(this.x),
-        y: Math.round(this.y),
+        locked: this.locked,
+        ...(this.link ? { link: this.link } : {}),
+        x: this.x,
+        y: this.y,
         width: this.width,
         height: this.height,
-        rotation: Number(this.rotation.toFixed(4)),
+        rotation: this.rotation,
       };
     }
 
@@ -546,42 +648,33 @@
       this.paperStyle = paperStyleById(options.paperStyle).id;
       this.color = options.color || paperStyleById(this.paperStyle).fill || "#ffe98a";
       this.isEditing = false;
+      this.hasEditToggle = true;
       this.sizePreset = options.sizePreset || null;
     }
 
-    // Hit-test the pencil edit button (top-right corner).
-    pencilContains(point) {
-      const local = this._toLocal(point);
-      const pcx = this.width / 2 - 13;
-      const pcy = -this.height / 2 + 13;
-      return Math.sqrt((local.x - pcx) ** 2 + (local.y - pcy) ** 2) <= 14;
+    pencilContains(point, radius) {
+      return this.editToggleContains(point, radius);
     }
 
-    _drawPencilBtn(ctx) {
-      const cx = this.width / 2 - 13;
-      const cy = -this.height / 2 + 13;
-      // Three opacity states: resting, hovered, and active.
-      const alpha = this.isEditing ? 0.85 : (this.isHovered ? 0.55 : 0.2);
-
-      ctx.save();
-      ctx.globalAlpha = alpha;
-
-      // Soft circular background
-      ctx.fillStyle = this.isEditing
-        ? "rgba(100, 75, 18, 0.55)"
-        : "rgba(100, 75, 18, 0.28)";
-      ctx.beginPath();
-      ctx.arc(cx, cy, 9, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Edit marker.
-      ctx.fillStyle = this.isEditing ? "rgba(255, 242, 185, 0.98)" : "rgba(255, 255, 255, 0.95)";
-      ctx.font = "bold 11px 'Segoe UI Symbol', 'Apple Symbols', system-ui, sans-serif";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText("E", cx, cy + 1);
-
-      ctx.restore();
+    // Resize to (width, height), clamped per axis, keeping the rotated top-left corner fixed
+    // in world space (so zoom/rotation never make the note jump). Returns what limit, if any,
+    // each axis hit: "min" | "max" | "".
+    resizeKeepingTopLeft(width, height) {
+      const L = NOTE_LIMITS;
+      const w = Math.max(L.minWidth, Math.min(L.maxWidth, width));
+      const h = Math.max(L.minHeight, Math.min(L.maxHeight, height));
+      const cos = Math.cos(this.rotation);
+      const sin = Math.sin(this.rotation);
+      // top-left = center + R(-w/2, -h/2); solve for the new center.
+      const tlx = this.x + (-this.width / 2) * cos - (-this.height / 2) * sin;
+      const tly = this.y + (-this.width / 2) * sin + (-this.height / 2) * cos;
+      this.width = w;
+      this.height = h;
+      this.x = tlx - ((-w / 2) * cos - (-h / 2) * sin);
+      this.y = tly - ((-w / 2) * sin + (-h / 2) * cos);
+      this.sizePreset = null;
+      const axis = (v, min, max) => (v <= min ? "min" : v >= max ? "max" : "");
+      return { width: axis(w, L.minWidth, L.maxWidth), height: axis(h, L.minHeight, L.maxHeight) };
     }
 
     getTextLayout() {
@@ -735,7 +828,7 @@
       }
 
       this._drawDeleteBtn(ctx);
-      this._drawPencilBtn(ctx);
+      this._drawEditToggle(ctx);
 
       this.endDraw(ctx);
     }
@@ -942,10 +1035,11 @@
       const tapeColor = "rgba(216, 204, 160, 0.82)";
       const tapeStroke = "rgba(180, 165, 110, 0.35)";
       const corners = [
-        { cx: x + 16, cy: y + 16,               angle: -Math.PI / 4 },
-        { cx: x + this.width - 16, cy: y + 16,               angle:  Math.PI / 4 },
-        { cx: x + 16, cy: y + this.height - 16,  angle:  Math.PI / 4 },
-        { cx: x + this.width - 16, cy: y + this.height - 16,  angle: -Math.PI / 4 },
+        // Keep the tape geometry inside the persisted photo rectangle too.
+        { cx: x + 18, cy: y + 18,               angle: -Math.PI / 4 },
+        { cx: x + this.width - 18, cy: y + 18,               angle:  Math.PI / 4 },
+        { cx: x + 18, cy: y + this.height - 18,  angle:  Math.PI / 4 },
+        { cx: x + this.width - 18, cy: y + this.height - 18,  angle: -Math.PI / 4 },
       ];
       for (const corner of corners) {
         ctx.save();
@@ -1049,6 +1143,128 @@
     }
   }
 
+  // Bounded raster cache for emoji glyph + drop shadow.
+  // Key: emoji, font size, quantized raster density (device px per local unit,
+  // rounded UP to quarter-octave steps so a sprite is never upscaled and the
+  // <=3.5% bounce scale rarely crosses a bucket). Position, rotation, alpha and
+  // bounce are NOT in the key; they come from the caller's transform.
+  // Approximation: the baked shadow rotates with the item (live drawing keeps it
+  // pointing down in device space); the offset is only 4px so this is subtle.
+  // Returns false (caller uses the direct path) when canvas APIs are missing,
+  // fonts are still loading, density is unusual or the sprite is too large.
+  const EMOJI_FONT = '"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", serif';
+  const EmojiRenderCache = (() => {
+    const limits = Object.freeze({ maxEntries: 128, maxPixels: 12000000, maxSpritePixels: 1000000, minDensity: 0.25, maxDensity: 8 });
+    const entries = new Map(); // insertion order == LRU order
+    let pixels = 0;
+    let fontsHooked = false;
+
+    function clear() { entries.clear(); pixels = 0; }
+    function stats() { return { entries: entries.size, pixels }; }
+    function evict() {
+      while (entries.size && (entries.size > limits.maxEntries || pixels > limits.maxPixels)) {
+        const [key, entry] = entries.entries().next().value;
+        entries.delete(key);
+        pixels -= entry.pixels;
+      }
+    }
+    function fonts() { return typeof document !== "undefined" && document ? document.fonts : undefined; }
+    function hookFonts() {
+      if (fontsHooked) return;
+      const f = fonts();
+      if (f && typeof f.addEventListener === "function") {
+        fontsHooked = true;
+        f.addEventListener("loadingdone", clear);
+      }
+    }
+    function bucketDensity(d) {
+      const steps = Math.ceil(Math.round(Math.log2(d) * 4 * 1e6) / 1e6);
+      return Math.pow(2, steps / 4);
+    }
+    function createCanvas(w, h) {
+      if (typeof document === "undefined" || !document || typeof document.createElement !== "function") return null;
+      const c = document.createElement("canvas");
+      if (!c) return null;
+      c.width = w;
+      c.height = h;
+      return c;
+    }
+
+    function drawDirect(ctx, emoji, size) {
+      ctx.shadowColor = "rgba(31, 37, 34, 0.22)";
+      ctx.shadowBlur = 8;
+      ctx.shadowOffsetY = 4;
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = "#000000";
+      ctx.font = `${size}px ${EMOJI_FONT}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(emoji, 0, size * 0.06);
+    }
+
+    function build(emoji, size, density, ctx) {
+      if (size * density > Math.sqrt(limits.maxSpritePixels) || typeof ctx.measureText !== "function") return null;
+      let metrics;
+      ctx.save();
+      try {
+        ctx.font = `${size}px ${EMOJI_FONT}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        metrics = ctx.measureText(emoji);
+      } finally { ctx.restore(); }
+      const { actualBoundingBoxLeft: left, actualBoundingBoxRight: right,
+        actualBoundingBoxAscent: ascent, actualBoundingBoxDescent: descent } = metrics;
+      if (![left, right, ascent, descent].every(Number.isFinite)) return null;
+      // Measure the platform's real fallback glyphs: ZWJ sequences are not
+      // necessarily one square glyph. Padding is device-space for the shadow.
+      const minX = Math.floor(-left * density) - 24;
+      const maxX = Math.ceil(right * density) + 24;
+      const minY = Math.floor((size * 0.06 - ascent) * density) - 24;
+      const maxY = Math.ceil((size * 0.06 + descent) * density) + 24;
+      const width = maxX - minX, height = maxY - minY;
+      if (!(width > 0 && height > 0) || width * height > limits.maxSpritePixels) return null;
+      const canvas = createCanvas(width, height);
+      const sctx = canvas && typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
+      if (!sctx) return null;
+      sctx.setTransform(density, 0, 0, density, -minX, -minY);
+      // Shadow params are device-space (unaffected by transform): same as live draw.
+      drawDirect(sctx, emoji, size);
+      return { canvas, left: minX / density, top: minY / density,
+        width: width / density, height: height / density, pixels: width * height };
+    }
+
+    function draw(ctx, emoji, size) {
+      try {
+        if (!ctx || typeof ctx.getTransform !== "function" || typeof ctx.drawImage !== "function") return false;
+        hookFonts();
+        const f = fonts();
+        if (f && f.status === "loading") return false;
+        const t = ctx.getTransform();
+        const d = Math.hypot(t.a, t.b);
+        if (!(d >= limits.minDensity && d <= limits.maxDensity)) return false;
+        const density = bucketDensity(d);
+        const key = `${density}|${size}|${emoji}`;
+        let entry = entries.get(key);
+        if (entry) {
+          entries.delete(key);
+          entries.set(key, entry);
+        } else {
+          entry = build(emoji, size, density, ctx);
+          if (!entry) return false;
+          entries.set(key, entry);
+          pixels += entry.pixels;
+          evict();
+        }
+        ctx.drawImage(entry.canvas, entry.left, entry.top, entry.width, entry.height);
+        return true;
+      } catch (error) {
+        return false;
+      }
+    }
+
+    return { draw, drawDirect, clear, stats, limits };
+  })();
+
   class EmojiSticker extends FridgeItem {
     constructor(options) {
       super({ ...options, type: "emoji" });
@@ -1058,15 +1274,7 @@
     draw(ctx) {
       this.beginDraw(ctx);
       const size = Math.floor(Math.min(this.width, this.height) * 0.78);
-      ctx.shadowColor = "rgba(31, 37, 34, 0.22)";
-      ctx.shadowBlur = 8;
-      ctx.shadowOffsetY = 4;
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = "#000000";
-      ctx.font = `${size}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", serif`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(this.emoji, 0, size * 0.06);
+      if (!EmojiRenderCache.draw(ctx, this.emoji, size)) EmojiRenderCache.drawDirect(ctx, this.emoji, size);
       this._drawDeleteBtn(ctx);
       this.endDraw(ctx);
     }
@@ -1081,6 +1289,8 @@
       super({ ...options, type: "dryEraseBoard" });
       this.strokes = Array.isArray(options.strokes) ? options.strokes : [];
       this._liveStroke = null; // in-progress stroke, not persisted
+      this.isEditing = false;
+      this.hasEditToggle = true;
     }
 
     clearStrokes() {
@@ -1172,7 +1382,17 @@
       ctx.lineWidth = 1;
       ctx.strokeRect(sx + 0.5, sy + 0.5, sw - 1, sh - 1);
 
+      if (this.isEditing) {
+        ctx.save();
+        ctx.setLineDash([6, 4]);
+        ctx.strokeStyle = "rgba(31, 122, 92, 0.85)";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(sx + 2, sy + 2, sw - 4, sh - 4);
+        ctx.restore();
+      }
+
       this._drawDeleteBtn(ctx);
+      this._drawEditToggle(ctx);
       this.endDraw(ctx);
     }
 
@@ -1222,10 +1442,12 @@
   window.FridgeItems = {
     AlphabetMagnet,
     DryEraseBoardItem,
+    EmojiRenderCache,
     EmojiSticker,
     FridgeItem,
     MAGNET_SIZE_PRESETS,
     MAGNET_STYLES,
+    NOTE_LIMITS,
     NOTE_SIZE_PRESETS,
     PAPER_STYLES,
     PHOTO_SIZE_PRESETS,
