@@ -315,7 +315,7 @@ test('pinch clamps zoom to board cover minimum and close-up maximum without savi
 });
 
 test('fixed-screen actions stay >=44px at zoom limits and edges; accessible angle editor persists', async ({ page, request }) => {
-  const b = await board(request, page), p = await center(page, b.id), t = await fingers(page);
+  const b = await board(request, page), t = await fingers(page);
   try {
     // Use only public touch camera controls; do not assign camera or item state.
     for (const target of [3, 0.25]) {

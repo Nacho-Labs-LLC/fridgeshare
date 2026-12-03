@@ -2,11 +2,12 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const os = require('node:os');
 const { fork } = require('node:child_process');
 const { validateBoardState } = require('../core/board-state');
 let child, root, base;
 test.before(async () => {
-  root = await fs.mkdtemp(path.join(process.env.TMPDIR, 'fridge-demo-assets-'));
+  root = await fs.mkdtemp(path.join(os.tmpdir(), 'fridge-demo-assets-'));
   child = fork(path.join(__dirname, 'runtime/api-fixture.cjs'), {
     env: {...process.env, FRIDGE_DEMO:'1', FRIDGE_DEMO_DATA_DIR:root},
     stdio:['ignore','pipe','pipe','ipc'],

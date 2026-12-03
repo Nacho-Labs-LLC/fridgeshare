@@ -2,11 +2,12 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const os = require('node:os');
 const crypto = require('node:crypto');
 const { fork } = require('node:child_process');
 
 test('public demo requires the validated upload path for inline photo additions, updates and replacements', async () => {
-  const dir = await fs.mkdtemp(path.join(process.env.TMPDIR, 'fridge-demo-ingress-'));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fridge-demo-ingress-'));
   const pin = String(crypto.randomInt(10000000, 100000000));
   let child;
   try {

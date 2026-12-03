@@ -116,7 +116,12 @@ function securityHeaders(extra = {}) {
     'Content-Security-Policy': `default-src 'self'; script-src 'self'${collector}; style-src 'self'; img-src 'self' data:${collector}; connect-src 'self'${collector}; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`, ...extra };
 }
 function send(response, status, body, headers = {}) { response.writeHead(status, securityHeaders(headers)); response.end(body); }
-function sendJson(response, status, value, headers = {}) { send(response, status, JSON.stringify(value), { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers }); }
+function sendJson(response, status, value, headers = {}) {
+  // Keep exception-derived JSON on an explicitly typed sink, not the generic
+  // binary response path. Callers cannot override its non-HTML content type.
+  response.writeHead(status, securityHeaders({ ...headers, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }));
+  response.end(JSON.stringify(value));
+}
 function checkPinRate(key, limit = 5) {
   if (auth.throttle(key, limit)) return;
   const retryAfter = Math.max(1, Math.ceil(((auth.attempts.get(key)?.until || Date.now() + 60000) - Date.now()) / 1000));

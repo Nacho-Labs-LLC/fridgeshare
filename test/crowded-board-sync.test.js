@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const os = require('node:os');
 const vm = require('node:vm');
 const { webcrypto } = require('node:crypto');
 const { applyBoardOps, publicBoardState, publicBoardChanges } = require('../core/board-state');
@@ -9,7 +10,7 @@ const { FileBoardStore } = require('../apps/selfhost/file-board-store');
 
 const add = id => ({ type: 'item.add', item: { id, type: 'note', x: 0, y: 0, width: 176, height: 176, text: id } });
 async function fixture(t) {
-  const root = await fs.mkdtemp(path.join(process.env.TMPDIR, 'crowded-sync-'));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'crowded-sync-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const store = new FileBoardStore({ dataDir: root });
   await store.write('crowded-board', { revision: 0, theme: 'classic-white', items: [] });

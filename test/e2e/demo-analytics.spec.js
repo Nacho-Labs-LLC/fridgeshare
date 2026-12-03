@@ -5,6 +5,10 @@ const path = require('node:path');
 const os = require('node:os');
 const collector = 'https://collector.example.test';
 const configured = { FRIDGE_ANALYTICS_SITE_ID: '6', FRIDGE_ANALYTICS_ORIGIN: collector };
+function isAnalyticsRequest(value, base) {
+  const url = new URL(value);
+  return url.origin === collector || (url.origin === base && url.pathname === '/src/demo-analytics.js');
+}
 
 async function withServer(extra, run) {
   const root = await fs.mkdtemp(path.join(process.env.TMPDIR || os.tmpdir(), 'fridge-analytics-browser-'));
@@ -64,10 +68,11 @@ async function intercept(context, base, { blocked = false, vendorSource } = {}) 
   const requests = []; const unexpected = []; const hits = []; const collectorRequests = [];
   await context.route('**/*', async route => {
     const url = route.request().url();
+    const parsed = new URL(url);
     requests.push(url);
-    if (url.startsWith(base + '/')) return route.continue();
+    if (parsed.origin === base) return route.continue();
     if (url === collector + '/matomo.js') return blocked ? route.abort() : route.fulfill({ contentType: 'text/javascript', body: vendorSource || probeScript });
-    if (url.startsWith(collector + '/')) {
+    if (parsed.origin === collector) {
       collectorRequests.push({ url, body: route.request().postData(), headers: route.request().headers() });
       const body = route.request().postData();
       const bulk = body?.startsWith('{') ? JSON.parse(body).requests : null;
@@ -75,11 +80,38 @@ async function intercept(context, base, { blocked = false, vendorSource } = {}) 
       return route.fulfill({ status: 204, headers: { 'Access-Control-Allow-Origin': '*' } });
     }
     // Native curated project navigation is permitted by the app, never by tests.
-    if (!url.startsWith('https://github.com/') && !url.startsWith('https://fridgeshare.com')) unexpected.push(url);
+    if (parsed.origin !== 'https://github.com' && parsed.origin !== 'https://fridgeshare.com') unexpected.push(url);
     return route.abort();
   });
   return { requests, unexpected, hits, collectorRequests };
 }
+test('analytics traffic classification uses exact origins and the local module pathname', () => {
+  const base = 'http://127.0.0.1:4199';
+  for (const url of [collector + '/matomo.php?event=1', base + '/src/demo-analytics.js?cache=1']) {
+    expect(isAnalyticsRequest(url, base)).toBe(true);
+  }
+  for (const url of [collector + '.evil.test/matomo.php', 'https://collector.example.test@evil.test/matomo.php',
+    'https://collector.example.test:444/matomo.php', base + '/?file=demo-analytics.js',
+    base + '/src/demo-analytics.js.bak', 'https://other.test/src/demo-analytics.js']) {
+    expect(isAnalyticsRequest(url, base)).toBe(false);
+  }
+});
+
+test('network interception rejects lookalike project and collector origins without outbound traffic', async ({ context }) => {
+  const traffic = await intercept(context, 'http://127.0.0.1:4199');
+  const rejected = ['https://fridgeshare.com.evil.test/', 'https://fridgeshare.com@evil.test/',
+    'http://fridgeshare.com/', 'https://fridgeshare.com:444/', 'https://github.com.evil.test/',
+    collector + '.evil.test/matomo.php', 'https://collector.example.test@evil.test/matomo.php'];
+  for (const url of [...rejected, 'https://fridgeshare.com/', 'https://github.com/nacho-labs-llc/fridgeshare']) {
+    const page = await context.newPage();
+    try { await page.goto(url).catch(() => {}); } finally { await page.close(); }
+  }
+  expect(traffic.unexpected).toEqual(rejected);
+  expect(traffic.collectorRequests).toEqual([]);
+  expect(traffic.hits).toEqual([]);
+  expect(traffic.requests).toHaveLength(rejected.length + 2);
+});
+
 async function ready(page, base, suffix = '/') {
   await page.goto(base + suffix);
   await expect.poll(() => page.evaluate(() => Boolean(window.openFridge))).toBe(true);
@@ -184,7 +216,7 @@ for (const [name, env, pathname] of [
     }).toBe(true);
     await page.mouse.click(1100, 200);
     expect(await page.evaluate(() => typeof window._paq)).toBe('undefined');
-    expect(traffic.requests.some(url => url.includes('demo-analytics.js') || url.startsWith(collector))).toBe(false);
+    expect(traffic.requests.some(url => isAnalyticsRequest(url, base))).toBe(false);
     expect(traffic.unexpected).toEqual([]);
   });
 });
@@ -195,7 +227,7 @@ test('failed bootstrap never starts analytics', async ({ page, context }) => {
     await page.route('**/api/bootstrap?*', route => route.fulfill({ status: 503, body: '{}' }));
     await page.goto(base);
     await expect(page.locator('#toast')).toHaveText('Board could not be loaded.');
-    expect(traffic.requests.some(url => url.includes('demo-analytics.js') || url.startsWith(collector))).toBe(false);
+    expect(traffic.requests.some(url => isAnalyticsRequest(url, base))).toBe(false);
     expect(await page.evaluate(() => typeof window._paq)).toBe('undefined');
   });
 });

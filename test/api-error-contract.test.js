@@ -41,6 +41,26 @@ test.before(async () => {
 });
 test.after(async () => { await new Promise((resolve) => server.close(resolve)); await fs.rm(root, { recursive: true, force: true }); });
 
+test('exception messages remain JSON data, never HTML, and internal details stay private', async () => {
+  const { FileBoardStore } = require('../apps/selfhost/file-board-store');
+  const original = FileBoardStore.prototype.read;
+  const message = '<img src=x onerror="alert(1)"> & exception detail';
+  try {
+    for (const statusCode of [400, undefined]) {
+      FileBoardStore.prototype.read = async () => { throw Object.assign(new Error(message), { statusCode }); };
+      const result = await req('/api/boards/open-board');
+      assert.equal(result.status, statusCode || 500);
+      assert.equal(result.headers.get('content-type'), 'application/json; charset=utf-8');
+      assert.equal(result.headers.get('x-content-type-options'), 'nosniff');
+      assert.match(result.headers.get('content-security-policy'), /object-src 'none'/);
+      assert.deepEqual(result.body, { error: statusCode ? message : 'Internal server error.', code: statusCode ? 'INVALID_REQUEST' : 'INTERNAL_ERROR' });
+    }
+  } finally { FileBoardStore.prototype.read = original; }
+  const page = await fetch(base + '/');
+  assert.equal(page.status, 200);
+  assert.equal(page.headers.get('content-type'), 'text/html; charset=utf-8');
+});
+
 test('API duplicate additions reject unlocked/admin/same-batch/normalized collisions without writes', async () => {
   const admin = await unlock('admin');
   assert.equal((await patch([{ type: 'item.add', item: { id: 'original-note', type: 'note', text: 'original' } }, { type: 'item.add', item: { type: 'emoji' } }], admin)).status, 200);
