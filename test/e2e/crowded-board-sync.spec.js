@@ -2,9 +2,10 @@ const { test, expect } = require('@playwright/test');
 const { fork } = require('node:child_process');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const os = require('node:os');
 
 async function fixture(page) {
-  const root = await fs.mkdtemp(path.join(process.env.TMPDIR, 'crowded-browser-'));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'crowded-browser-'));
   const child = fork(path.join(__dirname, '../runtime/api-fixture.cjs'), [], {
     cwd: path.resolve(__dirname, '../..'),
     env: { ...process.env, FRIDGE_DEMO: '1', FRIDGE_DEMO_DATA_DIR: path.join(root, 'demo'),
