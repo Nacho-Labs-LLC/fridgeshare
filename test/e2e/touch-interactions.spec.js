@@ -8,7 +8,7 @@ const { randomUUID } = require('node:crypto');
 // Only this suite's ephemeral loopback fixture is ever mutated. No preview URLs.
 test.use({ viewport: { width: 1100, height: 800 }, hasTouch: true });
 const dir = path.join(process.env.TMPDIR || os.tmpdir(), `fridge-touch-acceptance-${process.pid}`);
-let base, child;
+let base, child, instanceSession;
 test.beforeAll(async () => {
   child = fork(path.join(__dirname, '../runtime/api-fixture.cjs'), {
     env: { ...process.env, FRIDGE_DATA_DIR: dir, BOARD_DIRECTORY_PATH: path.join(dir, 'boards.json'),
@@ -41,9 +41,16 @@ async function closeTray(page) {
 }
 async function board(request, page, type = 'alphabet', frameStyle = 'polaroid') {
   const slug = `touch-${randomUUID().slice(0, 12)}`;
-  const auth = await request.post(`${base}/api/auth/unlock`, { data: { scope: 'instance', pin: '00123456' } });
-  expect(auth.ok()).toBeTruthy();
-  const { session } = await auth.json();
+  // Provision through one real instance session instead of repeatedly guessing
+  // the same credential until the production-wide KDF budget is exhausted.
+  if (!instanceSession) {
+    const auth = await request.post(`${base}/api/auth/unlock`, { data: { scope: 'instance', pin: '00123456' } });
+    expect(auth.status(), 'fixture instance unlock').toBe(200);
+    instanceSession = (await auth.json()).session;
+  }
+  const session = instanceSession;
+  const activity = await request.post(`${base}/api/auth/activity`, { headers: { 'X-Fridge-Session': session }, data: {} });
+  expect(activity.status(), 'fixture instance session activity').toBe(200);
   const made = await request.post(`${base}/api/selfhost/boards`, { headers: { 'X-Fridge-Session': session },
     data: { slug, title: slug, adminPin: '00001234', editorMode: 'pin', editorPin: '00005678' } });
   expect(made.ok()).toBeTruthy();
