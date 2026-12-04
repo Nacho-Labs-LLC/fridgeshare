@@ -1,86 +1,59 @@
 # Self-Hosting
 
-The self-hosted app is the complete public version of FridgeShare. It runs as a local Node HTTP server, stores boards on disk, and does not require hosted accounts, billing, telemetry, or any call-home service.
+FridgeShare runs as a Node HTTP server with local file storage. No hosted accounts, billing, telemetry or call-home service is required.
 
-## Quick Start
+> **Publication status:** this guide describes the implementation in this source checkout. Published images may predate these changes; build from source to test the candidate. Legacy boards can be upgraded in place using the owner-only PIN setup procedure below; old tokens no longer grant access.
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/nacho-labs-llc/fridgeshare/master/docker-compose.yml -o docker-compose.yml
-docker compose up -d
-```
+## Installation
 
-The app listens on `http://localhost:4173`.
+1. Download and review the Compose file:
 
-1. Open `http://localhost:4173/`.
-2. Create a board from the directory. The form is prefilled with a random board name that you can keep or replace.
-3. Bookmark or share the returned `/b/<slug>#<edit-token>` URL with people who should be able to edit.
-4. Share `/b/<slug>` without the fragment for read-only access.
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/nacho-labs-llc/fridgeshare/master/docker-compose.yml -o docker-compose.yml
+   ```
 
-Set `SELFHOST_ADMIN_TOKEN` before exposing the server outside a trusted LAN.
+2. Provision `FRIDGE_SUPERADMIN_PIN` through the operator's launching environment on first start. It must be exactly eight digits. There is no public ownership-claim endpoint, and an unprovisioned server grants no administrative access. The existing credential file takes precedence on later starts; changing the environment does not reset a configured PIN.
+3. Ensure all persistent files are in the mounted data directory, then start with `docker compose up -d`.
+4. Open `http://localhost:4173/`, manually unlock as superadmin and create a board with a board-admin PIN and editor mode.
+5. Share `/b/<slug>` with visitors. If editing is PIN-protected, share that board's editor PIN separately, not its admin PIN.
 
-## Boards
+PINs are strings of exactly eight ASCII digits (`0`–`9`); leading zeroes count. Keep configured values quoted so deployment tooling does not interpret them as numbers. Use HTTPS outside a trusted local network: PINs and session credentials must not cross an unencrypted public connection.
 
-- `/` opens the self-host board directory.
-- `/b/kitchen-board` opens a named board.
-- `/local` opens the browser-only local storage version.
+Named shared boards appear in the root directory and use lowercase slugs. `/b/kitchen-board` opens a named board; `/local` is the separate browser-only local-storage experience, not a shared server board.
 
-Named boards are listed in the directory and use lowercase slugs. Creating a named board also creates its initial board JSON file and returns a URL containing the board edit token as a URL fragment.
+## Roles and Board Settings
 
-Self-hosted shared boards are named boards only. The directory suggests a random slug by default so creating a board is still quick without introducing a separate disposable URL mode.
+| Role | Scope and permissions |
+|---|---|
+| Superadmin | Instance management, board creation/deletion and board administration |
+| Board admin | Their board's settings, theme, clear-all, item locks, editor mode/PIN and own admin PIN |
+| Editor | Add, change, move, resize and remove unlocked pieces; upload board photos |
+| Viewer | Read public board content and follow safe links |
 
-## Edit Access
+A board admin chooses either:
 
-Board edit tokens live in the URL fragment, for example:
+- **Open editing:** anyone visiting the board has ordinary editor rights without a PIN.
+- **Editor PIN:** visitors start as viewers and manually unlock editor rights with the board's editor PIN.
 
-```text
-http://localhost:4173/b/kitchen-board#abcdefghijklmnopqrstuvwxyz123456
-```
+Admin and editor PINs are separate. Changing editor mode or PIN is an admin action. After unlocking, an admin can change their own PIN by supplying the current and new PIN. Credential changes revoke applicable sessions. Only superadmin can create or delete boards; clearing a board's contents is not board deletion.
 
-Browsers do not send URL fragments to the server when requesting a page. The client reads the fragment and sends it as `X-Fridge-Edit-Token` only when saving board state or uploading images.
+### Locked Pieces
 
-- A URL with the fragment can edit the board.
-- The same URL without the fragment can view the board.
-- The server stores the board edit token in that board's JSON file.
-- If you lose the edit URL, recover the token from `server/data/fridges/<slug>.json`.
+Only admins can lock or unlock pieces. Editors cannot change their contents, position, size or lock status, or delete them. This applies to multi-item actions, undo/redo, bulk saves and direct API requests, not just disabled controls. Locked notes and safe project links remain visible and usable. Locking is write protection, not confidentiality.
 
-Treat edit-token URLs like passwords.
+### Unlock and Signout
 
-### Recovering a Lost Token
+- Manually unlock for elevated access, and explicitly sign out when finished on a shared tablet.
+- The default inactivity timeout is **five minutes**. Foreground interaction can refresh an unexpired session; polling cannot.
+- Reload loses elevation. There is no remember-me, persistent browser authentication or URL credential.
+- Signout, expiry and reload restore the board's default: editor for open boards, viewer for editor-PIN boards.
+- The client holds an opaque internal credential only in page memory and sends it as `X-Fridge-Session`. Do not bookmark, persist or share it.
 
-If you lose the edit URL but still have server access, recover the token from the board JSON file.
+PINs are hashed with scrypt and unique salts, not stored as recoverable plaintext. Old edit tokens cannot recover credentials or grant PIN roles; use the owner-only legacy-board upgrade procedure below when an admin PIN has never been configured. Protect installation configuration and backups. For hash-only provisioning, feed a PIN over stdin to `node apps/selfhost/pin-auth.js` and supply the resulting JSON as `FRIDGE_SUPERADMIN_PIN_HASH`; do not put the PIN in command arguments or shell history. The supplied Compose definition uses `FRIDGE_SUPERADMIN_PIN`; modify its environment mapping if using hash-only provisioning instead. Remove plaintext provisioning input after the first successful initialization. The supplied Compose interpolation still requires its input at launch, so remove that mapping after provisioning if restarting without it.
 
-With the downloaded Docker Compose file:
+## Storage and Uploads
 
-```text
-data/fridges/<slug>.json
-```
-
-If you run from a source checkout with the build override:
-
-```text
-server/data/fridges/<slug>.json
-```
-
-Open the file and look for `"editToken"`. The value is the board edit token.
-
-## Admin Token
-
-Set `SELFHOST_ADMIN_TOKEN` to require an admin token when creating or deleting boards through the directory API.
-
-```yaml
-environment:
-  SELFHOST_ADMIN_TOKEN: "change-me"
-```
-
-The token is sent only from the directory form as `X-Selfhost-Admin-Token`. Board editing still uses per-board edit tokens in URL fragments.
-
-When `SELFHOST_ADMIN_TOKEN` is unset, board creation is open to anyone who can reach the server. For LAN-only deployments that may be acceptable; public deployments should set it.
-
-The admin token also authorizes image uploads without a board edit token. This is mainly useful for administrative tooling.
-
-## Data Layout
-
-Inside the container, all persistent self-host data lives under `/app/server/data`. With the default downloaded Docker Compose file, that container directory is mounted to `./data` on the host:
+The downloaded Compose file mounts `./data` to `/app/server/data`:
 
 ```text
 data/
@@ -88,162 +61,127 @@ data/
   fridges/
     kitchen-board.json
   uploads/
-    <32-character-asset-id>.png
-    <32-character-asset-id>.jpg
-    <32-character-asset-id>.gif
-    <32-character-asset-id>.webp
+    <asset-id>.<extension>
 ```
 
-- `boards.json` stores board directory metadata: slug, title, creation time, and last access/update time.
-- `fridges/<slug>.json` stores board canvas state, including the edit token, theme, revision, and items.
-- `uploads/` stores raw uploaded image files.
-- Saved photo items reference uploaded images as `/api/assets/<asset-id>`.
+- `boards.json` stores board directory metadata.
+- `fridges/` stores canvas state, theme, revision and items, including lock state. The historical directory name is retained.
+- `uploads/` stores uploaded image bytes. Photo items reference `/api/assets/<asset-id>`.
+- `.pin-credentials.json`, beside `boards.json`, stores private scrypt credential records with restrictive file permissions. Demo mode also stores `demo.json`, containing the next deadline and generation. Never publish credential files or include them in public board payloads.
 
-The historical `fridges` directory name is retained for compatibility. It stores board JSON, not only refrigerator-specific data.
+Uploads use `POST /api/selfhost/uploads?boardId=<id>` and the board's editing permissions, not a separate administrative upload token. Assets are served by `GET /api/assets/<asset-id>`. Supported image types are PNG, JPEG, static GIF and WebP. Images must decode successfully, fit within 16 million pixels and one frame, and remain within the 4 MiB input/output limits. Animated images are rejected. Uploads are auto-oriented and re-encoded without source metadata; native image decoding is serialized with caching disabled. These controls apply to newly uploaded files, not retroactively to old stored assets.
 
-## Image Storage
+Upload quotas include unreferenced/preexisting files and are rechecked after restart or reset. Defaults are **64 MiB / 128 files for a demo**, and **1 GiB / 4096 files for an ordinary installation**. Reaching a quota returns HTTP 413 without evicting existing photos. Ordinary board deletion does not imply upload garbage collection; demo resets explicitly remove visitor uploads. The public demo rejects inline photo data in board mutations so it cannot bypass validated uploads; legacy inline-photo imports remain supported on ordinary installations.
 
-Self-hosted uploads are stored on local disk and served through `/api/assets/<asset-id>`.
+Board content is capped at **4 MiB of compact UTF-8 JSON**, retained canonical edit history at **1 MiB**, and the complete pretty-printed board file at **8 MiB**. Oldest history is pruned without moving/removing visible content; clients outside the retained history receive a snapshot. Oversized state is rejected atomically with HTTP 413 / `BOARD_TOO_LARGE`. Oversized existing files are not loaded or silently deleted. Limits are byte budgets, not a promise of unlimited photos or drawings.
 
-- Upload endpoint: `POST /api/selfhost/uploads`.
-- Asset endpoint: `GET /api/assets/<asset-id>`.
-- Supported image types: PNG, JPEG, GIF, and WebP.
-- Default upload limit: `4 MiB`.
-- Asset filenames are random IDs with the original safe extension.
-- Asset responses are cacheable for one year because asset IDs are immutable.
+The server admits at most **32 active requests**, including at most **8 mutations**, by default. Mutation slots include body ingestion, queued work and response lifetime; excess requests receive HTTP 503 / `SERVER_BUSY` with `Retry-After: 1`. Request bodies remain capped at 4 MiB and an absolute ingestion deadline. These application controls complement, rather than replace, proxy and container resource limits.
 
-Uploads normally require the board edit token and a board id. The browser sends these automatically when adding photos to a board. If `SELFHOST_ADMIN_TOKEN` is configured, clients may also upload with `X-Selfhost-Admin-Token`.
+## Public Demo
 
-Deleting a board removes its directory metadata and board JSON file, but uploaded image files are not garbage-collected yet. Keep this in mind when estimating disk usage and when pruning old data manually.
+Use an explicitly enabled **dedicated demo instance and private data root**, never the household instance's storage paths. The demo is the actual app, not a separate marketing mockup:
 
-Legacy boards may still contain photo `data:` URLs embedded directly in board JSON. They remain supported, so older backups continue to load. New uploaded photos should use `/api/assets/<asset-id>` URLs so board JSON stays small.
+- `/` opens its demo board directly, with ordinary editor rights for visitors.
+- Locked project-information pieces and safe usable project links survive visitor editing; visitors can add and change unlocked pieces.
+- Admin settings, theme, locks and clear-all remain privileged. Demo mode never grants superadmin to visitors.
+- Every **four hours**, reset board content to the seed and remove visitor uploads from that isolated instance.
+- Persist the next reset deadline and generation. Restart must honor the existing deadline and catch up if overdue rather than start a fresh four-hour countdown.
+- Show reset timing. Writes from an earlier generation are rejected so stale tabs cannot reintroduce pre-reset content or uploads.
 
-## Backup And Restore
+Enable with `FRIDGE_DEMO=1` and an explicit absolute `FRIDGE_DEMO_DATA_DIR`, for example `/app/demo-data` mounted to its own dedicated volume. Do not reuse `/app/server/data`, household storage, or a parent/child of production storage. The server rejects known overlapping paths and symlink aliases. The seeded board is `demo-board`; demo reset removes its instance's `fridges/` and `uploads/`, then restores the seed. Confirm isolation on disposable state before publishing. Never point demo cleanup at arbitrary external directories or production data.
 
-Back up the entire host data directory. It contains board metadata, board state, and uploaded images.
+### Optional demo analytics
 
-| Path | Contents |
-|---|---|
-| `boards.json` | Board directory metadata: slugs, titles, timestamps |
-| `fridges/<slug>.json` | Board canvas state, edit token, items, revision history |
-| `uploads/<asset-id>.*` | Raw uploaded image files referenced by photo items |
+Analytics is **off by default**. Only a dedicated `FRIDGE_DEMO=1` instance can opt in by explicitly setting **both** `FRIDGE_ANALYTICS_SITE_ID` (positive integer) and `FRIDGE_ANALYTICS_ORIGIN` (canonical HTTPS origin, e.g. `https://analytics.example.com`, with no trailing slash, credentials, path, query, fragment or whitespace). Partial/invalid demo settings prevent startup without echoing their values. Ordinary installations ignore both settings entirely: no tracker, bootstrap analytics configuration or external CSP allowances. No collector/site ID is built in; verify the intended Matomo site in its administration interface before enabling it.
 
-`boards.json` and `fridges/` are linked. Restoring one without the other leaves boards either missing from the directory or listed without their content. Photo items in board JSON reference files in `uploads/` by asset ID, so restore all three together.
+Use a reviewed **Matomo 5.1+ core tracker** without auto-tracking plugins. The demo loads `/matomo.js` from that single origin, permits it only in CSP script/connect/image directives, disables cookies, browser-feature/performance/campaign tracking and optional Heatmap/Session Recording, and honors Do Not Track. It sends one canonical-root page view with a fixed title, an origin-only web referrer, one trusted `Interact` event (canvas press or creation-button click, **not** a saved-edit count), and curated project-link clicks only. It does not enable generic link/content/form tracking or send board text, captions, photos, credentials, query strings or fragments. Tracker failures do not block editing. This is not a legal-compliance or IP-anonymization claim: review consent, disclosure, retention and collector-side privacy/plugin settings before public use. See the [Matomo client API](https://developer.matomo.org/api-reference/tracking-javascript).
 
-For the default downloaded Docker Compose file, that host directory is `./data`.
+### Internet-facing sandbox deployment
 
-Example backup:
+The interactive demo can serve the **public homepage** or a dedicated demo hostname, but always uses a **separate instance and storage from household boards**. It is the actual app, not an embedded marketing mockup: the app deliberately sends `frame-ancestors 'none'`. Root-relative app routes require the hostname's root, not an unconfigured `/demo/` path prefix. `demo.fridgeshare.com` in the examples is illustrative; substitute the approved homepage hostname when using that route. Neither example implies that DNS, certificates or deployment are operational.
+
+The sample board contains 23 items with 177 visitor slots: connected meals/shopping and family plans, movie choices, an editable garden drawing, two bundled local photos and small magnets. Both locked information cards link to the GitHub repository. Its accepted initial framing is an overview; on narrow phones this is small and may clip outer paper edges. Native pinch-to-zoom and pan provide readable exploration. This seed does not implement an initial close-up with deliberately offscreen content.
+
+The source-only `Dockerfile.demo` and `docker-compose.demo.yml` are separate from the household installation. They use a non-root process, a read-only root filesystem, dropped capabilities, no administrative PIN provisioning, bounded Node heap/CPU/memory/PIDs, rotated logs, and **no published host port**. Nginx must share the explicitly selected private Docker network and proxy to `http://fridge-demo:4173`.
+
+This sandbox uses a **96 MiB RAM-backed data mount** with a separate 16 MiB temporary mount. Upload quotas leave space for board state and atomic-write temporary files. RAM-backed data is deliberately disposable: it is cleared when the container stops/restarts. While the container remains running, ordinary four-hour resets still apply. If reset deadlines must survive container replacement, a dedicated persistent volume with an operator-enforced filesystem quota is an alternative; never substitute household storage or an unbounded host bind mount.
+
+After reviewing the source and substituting actual network/proxy values, the deployment commands are:
 
 ```sh
-tar -czf fridge-data-$(date +%Y%m%d).tgz data
+export FRIDGE_DEMO_PROXY_NETWORK='<existing private proxy network>'
+export FRIDGE_DEMO_TRUSTED_PROXIES='<exact socket IPs of your Nginx proxy>'
+docker compose -f docker-compose.demo.yml config
+docker compose -f docker-compose.demo.yml build
+docker compose -f docker-compose.demo.yml up -d
 ```
 
-Example restore:
+Do not execute these against the live host as part of a local code review. These are operator deployment steps, not evidence of a completed deployment. Leave administrative provisioning inputs unset for this public sandbox. Maintain seed content in source; real household credentials and storage belong to a different instance.
+
+`deploy/nginx-demo.conf.example` demonstrates HTTPS, request/connection limits, bounded upstream timeouts, and blocking public administrative unlock. It is a **standard Nginx `http`-context example**, not a drop-in Nginx Proxy Manager Advanced-tab fragment. Adapt the existing proxy's supported configuration points rather than replacing its configuration. Replace hostname/certificate paths and run that proxy's configuration test before reload.
+
+Forwarded identity must be **overwritten** with the proxy's established client address, not appended from arbitrary visitor headers. Trust only the proxy's exact socket IPs in `FRIDGE_TRUSTED_PROXIES` (including IPv4-mapped IPv6 spelling if that is what Node receives); this setting does not accept CIDR ranges. If there is a CDN, first configure its authenticated/allowlisted real-client-IP handling at Nginx. Never trust every forwarded address or expose the application's HTTP listener directly to the internet.
+
+Before opening DNS/proxy access: build and smoke-test the actual demo image, validate Nginx configuration and TLS, verify public requests cannot reach household data or administrative unlock, confirm image/quota/rate-limit behavior through the proxy, and check reset/health recovery. Passing source tests alone does not verify the deployed image, proxy, or certificate.
+
+## Backup and Restore
+
+Back up the **entire instance data root**, including directory metadata, board state, uploads, credential records and demo lifecycle metadata if applicable. Back up operator configuration separately and protect both as sensitive data. In-memory sessions are not backup material.
+
+For the default downloaded Compose layout, stop writes for a consistent snapshot:
 
 ```sh
 docker compose down
-rm -rf data
-tar -xzf fridge-data-20260429.tgz
+tar -czf fridge-data-$(date +%Y%m%d-%H%M%S).tgz data
 docker compose up -d
 ```
 
-Restore the whole directory together. Restoring only `fridges/` without `boards.json` can leave named boards missing from the directory. Restoring only board JSON without `uploads/` can leave photo items pointing at missing assets.
+Before restoring, inspect the archive (`tar -tzf <backup-file>`) and verify its top-level path matches the host directory mounted by Compose. Stop the server, move the current data directory to a separately named rollback location, and extract the inspected archive into a staging directory. Check ownership, permissions and the complete snapshot before placing it at the configured data path and restarting. Do not delete the current data as a restore prerequisite, merge unrelated snapshots, or extract an untrusted archive directly over live data.
 
-Before a manual restore, verify that the archive expands to the same host data path your Compose file mounts. For the default downloaded Compose file, that is `data/...`; for a source checkout using the build override, it may be `server/data/...`.
+Restore metadata, board files, uploads and credentials together. Check board listing, photos, locks and PIN unlock afterward; retain the rollback copy until verified. The source-build override uses `./server/data` rather than `./data`, so adjust backup paths to the actual mount.
 
-## Environment
+## Runtime Configuration
 
-- `PORT`: HTTP port, default `4173`.
-- `FRIDGE_DATA_DIR`: board state directory, default `server/data/fridges`.
-- `FRIDGE_UPLOAD_DIR`: uploaded image directory, default `server/data/uploads`.
-- `BOARD_DIRECTORY_PATH`: board metadata file, default `server/data/boards.json`.
-- `FRIDGE_MAX_UPLOAD_BYTES`: maximum upload request size, default `4194304`.
-- `FRIDGE_WRITE_RATE_WINDOW_MS`: write rate limit window per client and board, default `60000`.
-- `FRIDGE_WRITE_RATE_LIMIT`: write requests allowed per window, default `60`.
-- `SELFHOST_ADMIN_TOKEN`: admin token for board creation/deletion. If not set, one is generated at startup and written to `.admin-token` in the same directory as `boards.json`. Retrieve it with `cat ./data/.admin-token`.
-- `FRIDGE_TRUST_PROXY`: set to `1` if the server is behind a reverse proxy that sets `X-Forwarded-For`. Leave unset for direct deployments. When unset, the real socket address is always used for rate limiting.
+Storage, provisioning and HTTP settings:
 
-`FRIDGE_WRITE_RATE_WINDOW_MS` and `FRIDGE_WRITE_RATE_LIMIT` together define a write rate limiter applied per client IP per board. The defaults (60 writes per 60 seconds) are generous for normal household use. For a more public server, reduce `FRIDGE_WRITE_RATE_LIMIT`.
+| Variable | Default | Purpose |
+|---|---|---|
+| `PORT` | `4173` | HTTP listener port |
+| `FRIDGE_DATA_DIR` | `server/data/fridges` | Board state directory |
+| `FRIDGE_UPLOAD_DIR` | `server/data/uploads` | Uploaded image directory |
+| `BOARD_DIRECTORY_PATH` | `server/data/boards.json` | Board metadata file |
+| `FRIDGE_MAX_UPLOAD_BYTES` | `4194304` | Maximum upload request bytes |
+| `FRIDGE_MAX_IMAGE_OUTPUT_BYTES` | `4194304` | Maximum re-encoded image bytes; cannot exceed 4 MiB |
+| `FRIDGE_MAX_IMAGE_PIXELS` | `16000000` | Maximum decoded pixels; cannot exceed this default |
+| `FRIDGE_UPLOAD_QUOTA_BYTES` | demo `67108864`; ordinary `1073741824` | Cumulative upload-storage byte budget |
+| `FRIDGE_UPLOAD_QUOTA_FILES` | demo `128`; ordinary `4096` | Cumulative upload file-count budget |
+| `FRIDGE_MAX_ACTIVE_REQUESTS` | `32` | Admitted requests through handler/response completion |
+| `FRIDGE_MAX_ACTIVE_MUTATIONS` | `8` | Admitted mutations; must reserve capacity for reads |
+| `FRIDGE_WRITE_RATE_WINDOW_MS` | `60000` | Write limiter window in milliseconds |
+| `FRIDGE_WRITE_RATE_LIMIT` | `60` | Writes per client IP and board within the window |
+| `FRIDGE_SUPERADMIN_PIN` | unset | Operator-only first-start eight-digit PIN input |
+| `FRIDGE_SUPERADMIN_PIN_HASH` | unset | Alternative first-start scrypt-record JSON |
+| `FRIDGE_DEMO` | unset | Set to `1` for an isolated public demo |
+| `FRIDGE_DEMO_DATA_DIR` | unset | Required absolute dedicated root in demo mode |
+| `FRIDGE_TRUST_PROXY` | unset | Set to `1` only with an explicitly trusted proxy list |
+| `FRIDGE_TRUSTED_PROXIES` | unset | Comma-separated trusted socket IP addresses |
 
-## Docker Compose
+Production inactivity and reset intervals are five minutes and four hours. `FRIDGE_TEST_CONFIG=1` enables `FRIDGE_TEST_IDLE_MS` and `FRIDGE_TEST_RESET_MS` for disposable automated tests only; do not enable it on public or household deployments.
 
-The included `docker-compose.yml` publishes the app on port `4173` and persists data with this host volume:
-
-```yaml
-volumes:
-  - ./data:/app/server/data
-```
-
-With the default environment, the container stores:
-
-- board JSON at `/app/server/data/fridges`
-- uploads at `/app/server/data/uploads`
-- board directory metadata at `/app/server/data/boards.json`
-
-If you override `FRIDGE_DATA_DIR`, `FRIDGE_UPLOAD_DIR`, or `BOARD_DIRECTORY_PATH`, make sure those paths are inside a mounted volume. Otherwise, the data can be lost when the container is replaced.
-
-For public or semi-public deployments, set:
-
-```yaml
-environment:
-  PORT: "4173"
-  NODE_ENV: production
-  SELFHOST_ADMIN_TOKEN: "change-me"
-```
-
-### Changing the Port
-
-To run on a different port, for example `8080`:
-
-```yaml
-environment:
-  PORT: "8080"
-ports:
-  - "8080:8080"
-```
-
-Both the `environment` value and the `ports` mapping must match.
-
-### Moving Data to a Different Host Directory
-
-If you want to store data somewhere other than `./data`, update the volume mapping and the path environment variables together:
-
-```yaml
-environment:
-  FRIDGE_DATA_DIR: /data/fridges
-  FRIDGE_UPLOAD_DIR: /data/uploads
-  BOARD_DIRECTORY_PATH: /data/boards.json
-volumes:
-  - /your/host/path:/data
-```
-
-All three paths must be inside the mounted volume. If any path falls outside the mount, data stored there will be lost when the container is replaced.
+Keep every persistent path inside mounted storage. If changing the listener port, change both `PORT` and the container-side port mapping. Only enable forwarded-client-IP trust for an explicitly configured trusted reverse proxy; otherwise use the socket address for rate limiting. Write limits are distinct from PIN-guessing throttles and do not replace them.
 
 ## Upgrades
 
-Stop the server, back up, then pull the latest image:
+Stop writes and take a complete backup before pulling or rebuilding. Preserve the same mounted paths; test the candidate build against an isolated copy of data before replacing a public deployment. Verify boards, photos, roles, locks and signout after restart.
 
-```sh
-docker compose down
-tar -czf fridge-backup-pre-upgrade-$(date +%Y%m%d).tgz data
-docker compose pull
-docker compose up -d
-```
+### Upgrade an existing token-era board without recreating it
 
-Open `http://localhost:4173` and verify your boards are still there.
+1. Keep the original data mount, board JSON files, `boards.json` and uploads together. Do **not** delete/recreate boards, change slugs, or remove credential files to force setup. Keep rollback data and its matching image together.
+2. Start the candidate against your isolated backup first. If this installation has never had an instance PIN, provision one through the operator environment (or hash input) described above. A valid existing instance credential always takes precedence; the environment is not a password-reset mechanism.
+3. Open the root board directory and manually unlock as **Superadmin** with the instance PIN. Existing boards with no valid admin credential show **Initial board admin PIN** and **Set initial admin PIN**. Enter a new eight-digit board-admin PIN and submit. This initializes only the missing private credential; board IDs, slugs, titles, canvas content, theme, locks and uploaded files are retained. Nothing automatically changes editor access to open.
+4. Follow that row's **Open /b/<slug>** link. Unlock as **Admin** with the new board-admin PIN. Open **Board settings**, select **Editor PIN required**, enter a **New editor PIN** and save. Legacy boards without an explicit editor mode default to PIN-protected viewing until an editor PIN is provisioned; old edit-token metadata is not authority. Share only the ordinary board URL and, separately, the editor PIN.
+5. Verify content, photos and locked pieces, then sign out/reload and test both admin and editor unlock. Restart against the same mounted data and verify again before upgrading the live instance. PINs persist as private scrypt records; browser elevation does not survive reload or restart.
 
-If you run from a source checkout:
+The supported API equivalent is `POST /api/selfhost/boards/<id>/admin-pin` with a JSON body containing an `adminPin` string and the live instance-owner `X-Fridge-Session` header. It is disabled in demo mode. Anonymous visitors, editors and board admins cannot initialize credentials. A supplied expired session returns 401; malformed PINs return 400; a valid existing admin credential returns 409 and is never replaced by this endpoint. Concurrent setup requests have only one winner. Credential-setup status is included in directory rows only for a live instance owner. Use HTTPS outside a trusted LAN and keep PINs/session credentials out of URLs, logs and browser storage.
 
-```sh
-git pull
-docker compose -f docker-compose.yml -f docker-compose.build.yml up --build -d
-```
-
-Upgrade cautions:
-
-- Keep the Docker volume mapping pointed at the same host data directory.
-- Do not rename the `fridges` directory unless you also set `FRIDGE_DATA_DIR`.
-- Do not rename the `uploads` directory unless you also set `FRIDGE_UPLOAD_DIR`.
-- Keep `boards.json`, `fridges/`, and `uploads/` from the same backup snapshot.
-- Preserve legacy board JSON containing embedded photo `data:` URLs; the app still accepts them.
-- Prefer testing the upgraded container against a copy of your data directory before replacing a public deployment.
+If the setup form is absent because the board already has a valid admin PIN, use **Board settings → Change admin PIN**, supplying its current PIN. Missing-only initialization is not recovery for a forgotten configured PIN, and old tokens never bypass it.

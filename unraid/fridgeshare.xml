@@ -9,7 +9,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/nacho-labs-llc/fridgeshare/issues</Support>
   <Project>https://fridgeshare.com</Project>
-  <Overview>A virtual fridge door for your household. Put sticky notes, letter magnets, photos, emoji, and drawings on a shared board. Give your household the edit link, or share a read-only link for everyone else. No accounts. No tracking. Your data stays on your server.</Overview>
+  <Overview>A virtual fridge door for your household. Put sticky notes, letter magnets, photos, emoji, and drawings on a shared board. Share a plain board link and choose open editing or an editor PIN. No accounts. No tracking. Your data stays on your server.</Overview>
   <Category>Productivity: Tools:</Category>
   <WebUI>http://[IP]:[PORT:4173]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/nacho-labs-llc/fridgeshare/master/unraid/fridgeshare.xml</TemplateURL>
@@ -21,9 +21,9 @@
   <DonateLink/>
   <Description>
     FridgeShare is a self-hosted virtual fridge board for households and small groups.[br][br]
-    Put sticky notes, letter magnets, photos, emoji, and drawings on a shared board. Give your household the edit URL (which includes the edit token as a URL fragment), or strip the token for a read-only link.[br][br]
-    [b]Edit access:[/b] The edit token lives in the URL fragment; it is never sent to the server in page loads. Share the full URL to give edit access; share without the fragment for view-only.[br][br]
-    [b]Admin token:[/b] Set SELFHOST_ADMIN_TOKEN before exposing FridgeShare outside your LAN. This restricts board creation and deletion to people who have the token. Regular board editing still uses the per-board edit token.[br][br]
+    Put sticky notes, letter magnets, photos, emoji, and drawings on a shared board. Share the plain board URL; credentials never belong in a link.[br][br]
+    [b]Edit access:[/b] Choose open editing or an eight-digit editor PIN per board. Board administrators use a separate eight-digit PIN and can protect pieces with locks. Unlocks expire after five idle minutes.[br][br]
+    [b]Superadmin PIN:[/b] Manually set FRIDGE_SUPERADMIN_PIN on first start to exactly eight digits, including leading zeros. This role creates and deletes boards. The salted credential hash is stored privately in appdata. There is no public setup or legacy-token fallback.[br][br]
     [b]Backup:[/b] Everything is in the data directory. Back it up with a simple file copy.
   </Description>
   <Networking>
@@ -56,7 +56,7 @@
     </Variable>
     <Variable>
       <Value/>
-      <Name>SELFHOST_ADMIN_TOKEN</Name>
+      <Name>FRIDGE_SUPERADMIN_PIN</Name>
       <Mode/>
     </Variable>
   </Environment>
@@ -70,16 +70,16 @@
     Description="Where boards, uploads, and directory metadata are stored. Back this directory up before upgrading."
     Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/fridgeshare</Config>
 
-  <Config Name="Admin Token" Target="SELFHOST_ADMIN_TOKEN" Default="" Mode=""
-    Description="Recommended before exposing outside your LAN. Required to create or delete boards. If left blank, a token is auto-generated on first start and saved to appdata/fridgeshare/.admin-token."
-    Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="Superadmin PIN" Target="FRIDGE_SUPERADMIN_PIN" Default="" Mode=""
+    Description="Required on first start. Manually choose exactly eight digits; leading zeros are valid. Creates and deletes boards. Saved as a salted private hash; no auto-generated PIN or public setup."
+    Type="Variable" Display="always" Required="true" Mask="true"></Config>
 
   <Config Name="Port (env)" Target="PORT" Default="4173" Mode=""
     Description="Must match the port mapping above."
     Type="Variable" Display="advanced" Required="false" Mask="false">4173</Config>
 
   <Config Name="Trust Proxy" Target="FRIDGE_TRUST_PROXY" Default="" Mode=""
-    Description="Set to 1 if FridgeShare is behind a reverse proxy (e.g. Nginx Proxy Manager) that sets X-Forwarded-For. Leave blank for direct access."
+    Description="Set to 1 only with FRIDGE_TRUSTED_PROXIES explicitly listing the proxy socket addresses. Leave blank for direct access."
     Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
 
 </Container>

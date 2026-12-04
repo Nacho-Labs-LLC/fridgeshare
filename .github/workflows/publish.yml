@@ -6,8 +6,45 @@ on:
       - 'v*'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+# Serialize both registries' mutable tags across tag and manual runs.
+concurrency:
+  group: fridgeshare-publish
+  cancel-in-progress: false
+
 jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require an intended publication source
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SOURCE_REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          # A version tag is an explicit release candidate; manual branch builds
+          # may update latest only from the repository's default branch.
+          prerelease_id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          version_ref="^refs/tags/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-${prerelease_id}(\.${prerelease_id})*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$SOURCE_REF" == "refs/heads/$DEFAULT_BRANCH" ]]; then
+            exit 0
+          fi
+          if [[ ( "$EVENT_NAME" == "push" || "$EVENT_NAME" == "workflow_dispatch" ) && "$SOURCE_REF" =~ $version_ref ]]; then
+            exit 0
+          fi
+          echo '::error::Publish only a vMAJOR.MINOR.PATCH release tag or manually dispatch the default branch.'
+          exit 1
+
+  validate:
+    needs: candidate
+    uses: ./.github/workflows/ci.yml
+
   publish:
+    needs: [candidate, validate]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -15,6 +52,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
@@ -46,6 +85,9 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest
+            type=sha,format=long
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
 
       - name: Build and push
         uses: docker/build-push-action@v7

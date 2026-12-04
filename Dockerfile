@@ -9,6 +9,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
 COPY index.html fridge.html selfhost.html styles.css ./
+COPY LICENSE ./
 COPY apps ./apps
 COPY core ./core
 COPY src ./src

@@ -1,265 +1,97 @@
 (function () {
-  const listEl = document.querySelector("#board-list");
-  const titleInput = document.querySelector("#board-title");
-  const slugInput = document.querySelector("#board-slug");
-  const adminInput = document.querySelector("#admin-token");
-  const createButton = document.querySelector("#create-board");
-  const statusEl = document.querySelector("#directory-status");
-
-  function setStatus(message) {
-    statusEl.textContent = message || "";
-  }
-
-  function randomBoardName() {
-    const adjectives = ["sunny", "shared", "family", "kitchen", "weekend", "garden", "studio", "daily"];
-    const nouns = ["board", "notes", "menu", "plans", "photos", "list", "fridge", "hub"];
-    const suffix = Math.floor(100 + Math.random() * 900);
-    const adjective = adjectives[Math.floor(Math.random() * adjectives.length)];
-    const noun = nouns[Math.floor(Math.random() * nouns.length)];
-    return `${adjective}-${noun}-${suffix}`;
-  }
-
-  function boardPath(slug) {
-    return `/b/${slug}`;
-  }
-
-  function boardUrl(slug) {
-    return new URL(boardPath(slug), location.origin).href;
-  }
-
-  function formatTimestamp(value) {
-    if (!value) {
-      return "";
+  const list=document.querySelector('#board-list');
+  const title=document.querySelector('#board-title');
+  const slug=document.querySelector('#board-slug');
+  const adminPin=document.querySelector('#board-admin-pin');
+  const editorMode=document.querySelector('#board-editor-mode');
+  const editorPin=document.querySelector('#board-editor-pin');
+  const create=document.querySelector('#create-board');
+  const status=document.querySelector('#directory-status');
+  let loading=false;
+  let listSignature='';
+  const controller=new window.FridgeAccess({onChange:access=>{
+    create.disabled=!access.capabilities?.manageInstance;
+    document.querySelector('.directory-create').hidden=!access.capabilities?.manageInstance;
+    if (!access.capabilities?.manageInstance) {
+      adminPin.value=''; editorPin.value='';
+      document.querySelector('#instance-pin-form')?.reset();
+      list.querySelectorAll('.legacy-pin-setup').forEach(form=>{form.reset();form.remove();});
+      listSignature='';
     }
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) {
-      return "";
+    if (!loading) loadBoards();
+    renderInstanceControls(access);
+  }});
+  const slugify=value=>String(value).toLowerCase().trim().replace(/[^a-z0-9-]+/g,'-').replace(/^-|-$/g,'');
+  title.oninput=()=>{if(!slug.dataset.touched) slug.value=slugify(title.value);};
+  slug.oninput=()=>{slug.dataset.touched='true';};
+  editorMode.onchange=()=>{editorPin.hidden=editorMode.value!=='pin';if(editorPin.hidden) editorPin.value='';};
+  function renderInstanceControls(access) {
+    let section=document.querySelector('#instance-pin-section');
+    if(!section) {
+      section=document.createElement('section'); section.id='instance-pin-section'; section.className='directory-create';
+      section.innerHTML='<form id="instance-pin-form"><h2>Change instance PIN</h2><label>Current instance PIN<input name="currentPin" type="password" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="off" required></label><label>New instance PIN<input name="newPin" type="password" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="off" required></label><button>Change instance PIN</button></form>';
+      document.querySelector('.directory-shell').append(section);
+      const form=section.querySelector('form');form.onsubmit=async e=>{
+        e.preventDefault();
+        try{await controller.request('/api/instance/pin','PUT',{currentPin:form.elements.currentPin.value,newPin:form.elements.newPin.value});controller.session='';await controller.refresh();status.textContent='Instance PIN changed. Unlock again.';}catch(error){status.textContent=error.message;}finally{form.reset();}
+      };
     }
-    return new Intl.DateTimeFormat(undefined, {
-      dateStyle: "medium",
-      timeStyle: "short",
-    }).format(date);
+    section.hidden=!access.capabilities?.manageInstance;
   }
-
-  async function copyText(value) {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(value);
-      return;
-    }
-
-    const input = document.createElement("textarea");
-    input.value = value;
-    input.setAttribute("readonly", "");
-    input.style.position = "fixed";
-    input.style.left = "-9999px";
-    document.body.appendChild(input);
-    input.select();
-    document.execCommand("copy");
-    input.remove();
-  }
-
-  function slugify(value) {
-    return String(value || "")
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9-]+/g, "-")
-      .replace(/-+/g, "-")
-      .replace(/^-|-$/g, "");
-  }
-
-  function headers() {
-    const token = adminInput.value.trim();
-    return {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-      ...(token ? { "X-Selfhost-Admin-Token": token } : {}),
+  function renderLegacyPinSetup(board, details) {
+    const form=document.createElement('form');form.className='legacy-pin-setup';
+    form.innerHTML='<p>This existing board has no admin PIN. Set one without recreating the board or changing its contents. Then open the board, unlock as Admin and use Board settings to set an editor PIN.</p><label>Initial board admin PIN<input name="adminPin" type="password" inputmode="numeric" pattern="[0-9]{8}" minlength="8" maxlength="8" autocomplete="off" required></label><button type="submit">Set initial admin PIN</button>';
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      const pin=form.elements.adminPin.value;form.reset();
+      if(!controller.access.capabilities?.manageInstance) return;
+      if(!/^[0-9]{8}$/.test(pin)) {status.textContent='PIN must be exactly 8 digits.';return;}
+      const button=form.querySelector('button');button.disabled=true;
+      try {
+        await controller.request(`/api/selfhost/boards/${encodeURIComponent(board.slug)}/admin-pin`,'POST',{adminPin:pin});
+        await loadBoards();
+        status.textContent='Admin PIN configured. Open the existing board, unlock as Admin, then set an editor PIN in Board settings.';
+      } catch(error) {
+        status.textContent=error.message;
+        if(error.status===401 || error.status===403) await controller.refresh().catch(()=>{});
+      } finally {form.reset();button.disabled=false;}
     };
+    details.append(form);
   }
-
   async function loadBoards() {
-    const response = await fetch("/api/selfhost/boards", { headers: headers() });
-    if (!response.ok) {
-      setStatus("Could not load boards.");
-      return;
-    }
-    const data = await response.json();
-    renderBoards(data.boards || []);
-    adminInput.hidden = !data.adminRequired;
-    if (data.adminRequired && !data.canEdit) {
-      setStatus("Enter the admin token to show edit links.");
-    }
-  }
-
-  function renderBoards(boards) {
-    listEl.textContent = "";
-    if (boards.length === 0) {
-      const empty = document.createElement("p");
-      empty.className = "board-empty";
-      empty.textContent = "No boards yet.";
-      listEl.appendChild(empty);
-      return;
-    }
-
-    for (const board of boards) {
-      const item = document.createElement("article");
-      item.className = "board-row";
-
-      const text = document.createElement("div");
-      text.className = "board-row__details";
-      const title = document.createElement("h2");
-      title.textContent = board.title;
-      const path = document.createElement("p");
-      path.className = "board-row__path";
-      path.textContent = boardPath(board.slug);
-      text.append(title, path);
-
-      const updated = formatTimestamp(board.updatedAt);
-      if (updated) {
-        const meta = document.createElement("p");
-        meta.className = "board-row__updated";
-        meta.textContent = `Updated ${updated}`;
-        text.appendChild(meta);
-      }
-
-      const actions = document.createElement("div");
-      actions.className = "board-row__actions";
-
-      const view = document.createElement("a");
-      view.href = boardPath(board.slug);
-      view.textContent = "View";
-
-      const edit = document.createElement("a");
-      edit.href = board.editUrl || boardPath(board.slug);
-      edit.textContent = "Edit";
-      if (!board.editUrl) {
-        edit.setAttribute("aria-disabled", "true");
-        edit.className = "is-disabled";
-        edit.title = "Edit link is unavailable without admin token";
-        edit.addEventListener("click", (event) => {
-          event.preventDefault();
-          setStatus("Edit link is unavailable. Enter the admin token if this server requires one.");
-        });
-      }
-
-      const copy = document.createElement("button");
-      copy.type = "button";
-      copy.textContent = "Copy View";
-      copy.addEventListener("click", async () => {
-        try {
-          await copyText(boardUrl(board.slug));
-          setStatus(`Copied ${boardPath(board.slug)}.`);
-        } catch (error) {
-          setStatus("Could not copy the board URL.");
-        }
-      });
-
-      const copyEdit = document.createElement("button");
-      copyEdit.type = "button";
-      copyEdit.textContent = "Copy Edit";
-      copyEdit.disabled = !board.editUrl;
-      if (!board.editUrl) {
-        copyEdit.title = "Edit link is unavailable without admin token";
-      }
-      copyEdit.addEventListener("click", async () => {
-        if (!board.editUrl) {
-          setStatus("Edit link is unavailable. Enter the admin token if this server requires one.");
-          return;
-        }
-        try {
-          await copyText(new URL(board.editUrl, location.origin).href);
-          setStatus(`Copied edit link for ${boardPath(board.slug)}.`);
-        } catch (error) {
-          setStatus("Could not copy the edit link.");
-        }
-      });
-
-      const del = document.createElement("button");
-      del.type = "button";
-      del.className = "board-row__delete";
-      del.textContent = "Delete";
-      del.addEventListener("click", () => deleteBoard(board, del));
-
-      actions.append(view, edit, copy, copyEdit, del);
-      item.append(text, actions);
-      listEl.appendChild(item);
-    }
-  }
-
-  async function createBoard() {
-    const title = titleInput.value.trim();
-    const slug = slugify(slugInput.value || title);
-    if (!slug) {
-      setStatus("Enter a board name.");
-      return;
-    }
-
-    setStatus("Creating board...");
-    const originalText = createButton.textContent;
-    createButton.disabled = true;
-    createButton.textContent = "Creating...";
-
+    loading=true;
+    const session=controller.session;
     try {
-      const response = await fetch("/api/selfhost/boards", {
-        method: "POST",
-        headers: headers(),
-        body: JSON.stringify({ title, slug }),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        setStatus(data.error || "Could not create board.");
-        createButton.disabled = false;
-        createButton.textContent = originalText;
-        return;
+      const data=await controller.request('/api/selfhost/boards');
+      if(session!==controller.session) return;
+      const signature=JSON.stringify([Boolean(controller.access.capabilities?.manageInstance),data.boards]);
+      if(signature===listSignature) return;
+      listSignature=signature;
+      list.textContent='';
+      if(!data.boards?.length) {list.textContent='No boards yet.';return;}
+      for(const board of data.boards) {
+        const article=document.createElement('article');article.className='board-row';
+        const details=document.createElement('div');const heading=document.createElement('h2');heading.textContent=board.title;
+        const link=document.createElement('a');link.href=`/b/${board.slug}`;link.textContent=`Open /b/${board.slug}`;
+        details.append(heading,link);article.append(details);
+        if(controller.access.capabilities?.manageInstance) {
+          if(board.adminPinSetupRequired===true) renderLegacyPinSetup(board,details);
+          const button=document.createElement('button');button.type='button';button.textContent='Delete';
+          button.onclick=async()=>{if(!confirm(`Delete "${board.title}"? This cannot be undone.`)) return;try{await controller.request(`/api/selfhost/boards/${encodeURIComponent(board.slug)}`,'DELETE');await loadBoards();status.textContent='Board deleted.';}catch(error){status.textContent=error.message;}};
+          article.append(button);
+        }
+        list.append(article);
       }
-
-      location.href = data.url;
-    } catch (error) {
-      setStatus("Could not create board.");
-      createButton.disabled = false;
-      createButton.textContent = originalText;
-    }
+    }catch(error){status.textContent=error.message;}finally{loading=false;if(session!==controller.session) loadBoards();}
   }
-
-  async function deleteBoard(board, deleteBtn) {
-    const confirmed = window.confirm(`Delete "${board.title}"? This cannot be undone.`);
-    if (!confirmed) {
-      return;
-    }
-
-    const originalText = deleteBtn.textContent;
-    deleteBtn.disabled = true;
-    deleteBtn.textContent = "Deleting...";
-
-    setStatus(`Deleting ${boardPath(board.slug)}...`);
-    const response = await fetch(`/api/selfhost/boards/${board.slug}`, {
-      method: "DELETE",
-      headers: headers(),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      setStatus(data.error || "Could not delete board.");
-      deleteBtn.disabled = false;
-      deleteBtn.textContent = originalText;
-      return;
-    }
-
-    setStatus(`Deleted ${boardPath(board.slug)}.`);
-    await loadBoards();
-  }
-
-  titleInput.addEventListener("input", () => {
-    if (!slugInput.dataset.touched) {
-      slugInput.value = slugify(titleInput.value);
-    }
-  });
-  slugInput.addEventListener("input", () => {
-    slugInput.dataset.touched = "true";
-    slugInput.value = slugify(slugInput.value);
-  });
-  createButton.addEventListener("click", createBoard);
-  adminInput.addEventListener("change", loadBoards);
-  const initialName = randomBoardName();
-  titleInput.value = initialName;
-  slugInput.value = initialName;
-  loadBoards();
+  create.onclick=async()=>{
+    if(!controller.access.capabilities?.manageInstance) return;
+    if(!/^[0-9]{8}$/.test(adminPin.value) || (editorMode.value==='pin' && !/^[0-9]{8}$/.test(editorPin.value))) {status.textContent='PINs must be exactly 8 digits.';return;}
+    const body={title:title.value.trim(),slug:slugify(slug.value || title.value),adminPin:adminPin.value,editorMode:editorMode.value,...(editorMode.value==='pin'?{editorPin:editorPin.value}:{})};
+    adminPin.value='';editorPin.value='';create.disabled=true;
+    try{const data=await controller.request('/api/selfhost/boards','POST',body);location.href=data.url || `/b/${body.slug}`;}catch(error){status.textContent=error.message;create.disabled=false;}
+  };
+  document.querySelector('.directory-create').hidden=true;
+  status.textContent='Unlock with the operator-provisioned instance PIN to create or delete boards.';
+  controller.refresh().catch(error=>{status.textContent=error.message;});
 })();

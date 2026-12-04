@@ -8,14 +8,14 @@ const testDir = path.join(os.tmpdir(), `fridge-upload-api-test-${process.pid}`);
 process.env.FRIDGE_DATA_DIR = path.join(testDir, "fridges");
 process.env.BOARD_DIRECTORY_PATH = path.join(testDir, "boards.json");
 process.env.FRIDGE_UPLOAD_DIR = path.join(testDir, "uploads");
-process.env.FRIDGE_MAX_UPLOAD_BYTES = "8";
-process.env.SELFHOST_ADMIN_TOKEN = "admin-secret";
+process.env.FRIDGE_MAX_UPLOAD_BYTES = "1024";
+process.env.FRIDGE_SUPERADMIN_PIN = "01234567";
 
 const { server } = require("../server/index.js");
 
-const editToken = "abcdefghijklmnopqrstuvwxyz123456";
+let session;
 const boardId = "upload-board";
-const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+let pngBytes;
 
 function listen() {
   return new Promise((resolve) => {
@@ -33,18 +33,25 @@ async function jsonRequest(baseUrl, pathName, options = {}) {
 }
 
 async function createBoard(baseUrl) {
-  const { response } = await jsonRequest(baseUrl, `/api/boards/${boardId}`, {
-    method: "PUT",
+  const unlocked = await jsonRequest(baseUrl, '/api/auth/unlock', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scope: 'instance', pin: '01234567' }),
+  });
+  assert.equal(unlocked.response.status, 200);
+  session = unlocked.body.session;
+  const { response } = await jsonRequest(baseUrl, '/api/selfhost/boards', {
+    method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "X-Fridge-Edit-Token": editToken,
+      "X-Fridge-Session": session,
     },
-    body: JSON.stringify({ items: [], theme: "classic-white" }),
+    body: JSON.stringify({ slug: boardId, adminPin: '12345678', editorMode: 'pin', editorPin: '23456789' }),
   });
-  assert.equal(response.status, 200);
+  assert.equal(response.status, 201);
 }
 
 test.before(async () => {
+  pngBytes = await require("sharp")({ create: { width: 2, height: 2, channels: 3, background: "red" } }).png().toBuffer();
   await fs.rm(testDir, { recursive: true, force: true });
   global.uploadBaseUrl = await listen();
   await createBoard(global.uploadBaseUrl);
@@ -55,12 +62,12 @@ test.after(async () => {
   await fs.rm(testDir, { recursive: true, force: true });
 });
 
-test("self-host upload stores raw image bytes and serves board-safe asset URLs", async () => {
+test("self-host upload stores sanitized image bytes and serves board-safe asset URLs", async () => {
   const uploaded = await jsonRequest(global.uploadBaseUrl, `/api/selfhost/uploads?boardId=${boardId}`, {
     method: "POST",
     headers: {
       "Content-Type": "image/png",
-      "X-Fridge-Edit-Token": editToken,
+      "X-Fridge-Session": session,
     },
     body: pngBytes,
   });
@@ -75,7 +82,7 @@ test("self-host upload stores raw image bytes and serves board-safe asset URLs",
     method: "PUT",
     headers: {
       "Content-Type": "application/json",
-      "X-Fridge-Edit-Token": editToken,
+      "X-Fridge-Session": session,
     },
     body: JSON.stringify({
       theme: "classic-white",
@@ -120,7 +127,7 @@ test("self-host upload rejects missing or invalid authorization", async () => {
   assert.equal(wrong.response.status, 403);
 });
 
-test("self-host upload accepts configured admin token", async () => {
+test("self-host upload rejects old admin token and requires an explicit board", async () => {
   const uploaded = await jsonRequest(global.uploadBaseUrl, "/api/selfhost/uploads", {
     method: "POST",
     headers: {
@@ -130,8 +137,11 @@ test("self-host upload accepts configured admin token", async () => {
     body: pngBytes,
   });
 
-  assert.equal(uploaded.response.status, 201);
-  assert.match(uploaded.body.src, /^\/api\/assets\/[A-Za-z0-9_-]{32}\.png$/);
+  assert.equal(uploaded.response.status, 400);
+  const noBoard = await jsonRequest(global.uploadBaseUrl, '/api/selfhost/uploads', {
+    method: 'POST', headers: { 'Content-Type': 'image/png', 'X-Fridge-Session': session }, body: pngBytes,
+  });
+  assert.equal(noBoard.response.status, 400);
 });
 
 test("self-host upload rejects unsupported content types and oversized bodies", async () => {
@@ -139,7 +149,7 @@ test("self-host upload rejects unsupported content types and oversized bodies", 
     method: "POST",
     headers: {
       "Content-Type": "image/svg+xml",
-      "X-Fridge-Edit-Token": editToken,
+      "X-Fridge-Session": session,
     },
     body: Buffer.from("<svg />"),
   });
@@ -149,7 +159,7 @@ test("self-host upload rejects unsupported content types and oversized bodies", 
     method: "POST",
     headers: {
       "Content-Type": "image/png",
-      "X-Fridge-Edit-Token": editToken,
+      "X-Fridge-Session": session,
     },
     body: Buffer.from("notpng"),
   });
@@ -160,9 +170,9 @@ test("self-host upload rejects unsupported content types and oversized bodies", 
     method: "POST",
     headers: {
       "Content-Type": "image/png",
-      "X-Fridge-Edit-Token": editToken,
+      "X-Fridge-Session": session,
     },
-    body: Buffer.alloc(9, 1),
+    body: Buffer.alloc(1025, 1),
   });
   assert.equal(oversized.response.status, 413);
 });

@@ -1,812 +1,538 @@
-const http = require("http");
-const crypto = require("crypto");
-const logger = require("pino")();
-const fs = require("fs");
-const fsp = require("fs/promises");
-const path = require("path");
-const {
-  applyBoardOps,
-  getRevision,
-  publicBoardChanges,
-  publicBoardState,
-  validateBoardState,
-} = require("../../core/board-state");
-const { BOARD_SLUG_PATTERN, BoardDirectoryStore, randomToken, titleFromSlug } = require("./board-directory-store");
-const { BOARD_ID_PATTERN, FileBoardStore } = require("./file-board-store");
-const { FileImageStore, isValidAssetId } = require("./file-image-store");
+const http = require('node:http');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const fsp = require('node:fs/promises');
+const path = require('node:path');
+const logger = require('pino')();
+const { applyBoardOps, getRevision, publicBoardChanges, publicBoardState, validateBoardState } = require('../../core/board-state');
+const { BoardDirectoryStore, BOARD_SLUG_PATTERN } = require('./board-directory-store');
+const { FileBoardStore, BOARD_ID_PATTERN } = require('./file-board-store');
+const { FileImageStore, isValidAssetId } = require('./file-image-store');
+const { PinAuth, validPin, safeCompare } = require('./pin-auth');
+const { createLegacyPinUpgrade } = require('./legacy-pin-upgrade');
+const { createDemoSeed } = require('./demo-seed');
 
-const PORT = Number(process.env.PORT || 4173);
-const ROOT = path.resolve(__dirname, "../..");
-const DATA_DIR = process.env.FRIDGE_DATA_DIR || path.join(ROOT, "server", "data", "fridges");
-const DIRECTORY_PATH = process.env.BOARD_DIRECTORY_PATH || path.join(ROOT, "server", "data", "boards.json");
-const UPLOAD_DIR = process.env.FRIDGE_UPLOAD_DIR || path.join(ROOT, "server", "data", "uploads");
-let SELFHOST_ADMIN_TOKEN = process.env.SELFHOST_ADMIN_TOKEN || "";
-const ADMIN_TOKEN_FILE = path.join(path.dirname(DIRECTORY_PATH), ".admin-token");
-const TRUST_PROXY = process.env.FRIDGE_TRUST_PROXY === "1";
-const TRUSTED_PROXIES = process.env.FRIDGE_TRUSTED_PROXIES ? process.env.FRIDGE_TRUSTED_PROXIES.split(",").map((s) => s.trim()) : [];
-const MAX_BODY_BYTES = 4 * 1024 * 1024;
-const MAX_UPLOAD_BYTES = Number(process.env.FRIDGE_MAX_UPLOAD_BYTES || MAX_BODY_BYTES);
-const WRITE_RATE_WINDOW_MS = Number(process.env.FRIDGE_WRITE_RATE_WINDOW_MS || 60_000);
-const WRITE_RATE_LIMIT = Number(process.env.FRIDGE_WRITE_RATE_LIMIT || 60);
-const EDIT_TOKEN_PATTERN = /^[A-Za-z0-9_-]{24,96}$/;
-const writeRateBuckets = new Map();
-setInterval(() => {
-  const now = Date.now();
-  for (const [key, bucket] of writeRateBuckets) {
-    if (bucket.every((t) => now - t >= WRITE_RATE_WINDOW_MS)) {
-      writeRateBuckets.delete(key);
-    }
+const ROOT = path.resolve(__dirname, '../..');
+const DEMO = process.env.FRIDGE_DEMO === '1';
+function demoAnalyticsConfig() {
+  // Ordinary installations never parse, expose or permit analytics, even if set.
+  if (!DEMO) return null;
+  const siteId = process.env.FRIDGE_ANALYTICS_SITE_ID || '';
+  const origin = process.env.FRIDGE_ANALYTICS_ORIGIN || '';
+  if (!siteId && !origin) return null;
+  const invalid = () => { throw new Error('Invalid demo analytics configuration. Supply a positive site ID and an HTTPS origin only.'); };
+  if (!/^[1-9][0-9]*$/.test(siteId) || !Number.isSafeInteger(Number(siteId)) || /[\s\\]/.test(origin)) invalid();
+  let url;
+  try { url = new URL(origin); } catch { invalid(); }
+  // Equality rejects normalized paths, credentials, empty query/hash delimiters,
+  // trailing slashes and other URL-parser repairs rather than accepting them.
+  const safeHost = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$|^\[[0-9a-f:]+\]$/;
+  if (url.protocol !== 'https:' || url.username || url.password || origin !== url.origin || !safeHost.test(url.hostname) || url.hostname.length > 253) invalid();
+  return Object.freeze({ origin, siteId });
+}
+const DEMO_ANALYTICS = demoAnalyticsConfig();
+const DEMO_ROOT = process.env.FRIDGE_DEMO_DATA_DIR;
+if (DEMO && (!DEMO_ROOT || !path.isAbsolute(DEMO_ROOT))) throw new Error('Demo requires an explicit absolute FRIDGE_DEMO_DATA_DIR.');
+function pathsOverlap(a, b) {
+  const first = path.resolve(a); const second = path.resolve(b);
+  return first === second || first.startsWith(second + path.sep) || second.startsWith(first + path.sep);
+}
+if (DEMO) {
+  const productionPaths = [path.join(ROOT, 'server/data'), process.env.FRIDGE_DATA_DIR, process.env.FRIDGE_UPLOAD_DIR, process.env.BOARD_DIRECTORY_PATH].filter(Boolean);
+  if (path.resolve(DEMO_ROOT) === path.parse(DEMO_ROOT).root || productionPaths.some((target) => pathsOverlap(DEMO_ROOT, target)) || ROOT.startsWith(path.resolve(DEMO_ROOT) + path.sep) || path.resolve(DEMO_ROOT) === ROOT) {
+    throw new Error('Demo data root must be isolated from application and production data.');
   }
-}, WRITE_RATE_WINDOW_MS).unref();
+}
+const DATA_DIR = DEMO ? path.join(DEMO_ROOT, 'fridges') : process.env.FRIDGE_DATA_DIR || path.join(ROOT, 'server/data/fridges');
+const DIRECTORY_PATH = DEMO ? path.join(DEMO_ROOT, 'boards.json') : process.env.BOARD_DIRECTORY_PATH || path.join(ROOT, 'server/data/boards.json');
+const UPLOAD_DIR = DEMO ? path.join(DEMO_ROOT, 'uploads') : process.env.FRIDGE_UPLOAD_DIR || path.join(ROOT, 'server/data/uploads');
+const MAX_BODY_BYTES = 4 * 1024 * 1024;
+function envLimit(name, fallback, maximum) {
+  const value = Number(process.env[name] ?? fallback);
+  if (!Number.isSafeInteger(value) || value <= 0 || value > maximum) throw new Error(`Invalid ${name} limit.`);
+  return value;
+}
+const MAX_UPLOAD_BYTES = envLimit('FRIDGE_MAX_UPLOAD_BYTES', MAX_BODY_BYTES, MAX_BODY_BYTES);
+const MAX_ACTIVE_REQUESTS = envLimit('FRIDGE_MAX_ACTIVE_REQUESTS', 32, 256);
+const MAX_ACTIVE_MUTATIONS = envLimit('FRIDGE_MAX_ACTIVE_MUTATIONS', 8, 32);
+if (MAX_ACTIVE_MUTATIONS >= MAX_ACTIVE_REQUESTS) throw new Error('Request limit must reserve read capacity.');
+let activeRequests = 0; let activeMutations = 0;
+const TEST_CONFIG = process.env.FRIDGE_TEST_CONFIG === '1';
+const idleTimeoutMs = TEST_CONFIG ? Number(process.env.FRIDGE_TEST_IDLE_MS || 300000) : 300000;
+const RESET_MS = TEST_CONFIG ? Number(process.env.FRIDGE_TEST_RESET_MS || 14400000) : 14400000;
+if (![idleTimeoutMs, RESET_MS].every((value) => Number.isSafeInteger(value) && value > 0 && value <= 2147483647)) throw new Error('Invalid idle/reset interval.');
+const auth = new PinAuth({ filePath: path.join(path.dirname(DIRECTORY_PATH), '.pin-credentials.json'), idleTimeoutMs });
 const boardStore = new FileBoardStore({ dataDir: DATA_DIR });
 const boardDirectory = new BoardDirectoryStore({ filePath: DIRECTORY_PATH });
-const imageStore = new FileImageStore({ uploadDir: UPLOAD_DIR });
-
-const mimeTypes = {
-  ".css": "text/css; charset=utf-8",
-  ".html": "text/html; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-};
-const staticFiles = new Map([
-  ["/styles.css", "styles.css"],
-  ["/src/emoji-data.js", path.join("src", "emoji-data.js")],
-  ["/src/fridge-items.js", path.join("src", "fridge-items.js")],
-  ["/src/fridge-themes.js", path.join("src", "fridge-themes.js")],
-  ["/src/fridge-storage.js", path.join("src", "fridge-storage.js")],
-  ["/src/fridge-canvas.js", path.join("src", "fridge-canvas.js")],
-  ["/src/app-local.js", path.join("src", "app-local.js")],
-  ["/src/app-fridge.js", path.join("src", "app-fridge.js")],
-  ["/src/app-selfhost.js", path.join("src", "app-selfhost.js")],
-]);
-
-function send(response, status, body, headers = {}) {
-  response.writeHead(status, securityHeaders(headers));
-  response.end(body);
+const legacyPinUpgrade = createLegacyPinUpgrade({ auth, getBoard, demo: DEMO });
+const imageStore = new FileImageStore({ uploadDir: UPLOAD_DIR, maxInputBytes: MAX_UPLOAD_BYTES,
+  maxOutputBytes: envLimit('FRIDGE_MAX_IMAGE_OUTPUT_BYTES', MAX_BODY_BYTES, MAX_BODY_BYTES),
+  maxPixels: envLimit('FRIDGE_MAX_IMAGE_PIXELS', 16000000, 16000000),
+  maxBytes: envLimit('FRIDGE_UPLOAD_QUOTA_BYTES', DEMO ? 67108864 : 1073741824, 1073741824),
+  maxFiles: envLimit('FRIDGE_UPLOAD_QUOTA_FILES', DEMO ? 128 : 4096, 16384),
+});
+let initialization;
+let demoMeta = null;
+let demoTimer;
+let barrier = Promise.resolve();
+const rateBuckets = new Map();
+const WRITE_WINDOW = envLimit('FRIDGE_WRITE_RATE_WINDOW_MS', 60000, 86400000);
+const WRITE_LIMIT = envLimit('FRIDGE_WRITE_RATE_LIMIT', 60, 100000);
+function serial(work) {
+  const result = barrier.then(work);
+  barrier = result.catch(() => {});
+  return result;
 }
-
-function securityHeaders(headers = {}) {
+function fail(statusCode, message, code) { throw Object.assign(new Error(message), { statusCode, code }); }
+async function persistBoard(id, value) {
+  const result = await boardStore.write(id, value);
+  if (!result.ok) fail(result.status || 500, result.error, result.code);
+  return result;
+}
+function token(request) { return request.headers['x-fridge-session']; }
+function requireCapability(request, board, capability) {
+  // An explicit stale credential must not silently fall back to open editing.
+  if (token(request) !== undefined && !auth.session(token(request))) fail(401, 'Session expired. Unlock again.', 'SESSION_EXPIRED');
+  const access = accessFor(request, board);
+  if (!access.capabilities[capability]) fail(403, 'Insufficient board permissions.');
+  return access;
+}
+function accessFor(request, board) {
+  const session = auth.session(token(request));
+  const relevant = session && (session.scope === 'instance' || (board && session.boardId === board.id));
+  const role = relevant ? session.role : board && board.editorMode === 'open' ? 'editor' : 'viewer';
+  const admin = role === 'superadmin' || role === 'admin';
   return {
-    "X-Content-Type-Options": "nosniff",
-    "Referrer-Policy": "no-referrer",
-    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
-    "Content-Security-Policy": [
-      "default-src 'self'",
-      "script-src 'self'",
-      "style-src 'self'",
-      "img-src 'self' data:",
-      "connect-src 'self'",
-      "font-src 'self'",
-      "object-src 'none'",
-      "base-uri 'none'",
-      "frame-ancestors 'none'",
-    ].join("; "),
-    ...headers,
+    role,
+    editorMode: board ? board.editorMode || 'pin' : null,
+    expiresAt: relevant ? session.expiresAt : null,
+    idleTimeoutMs,
+    capabilities: { editItems: admin || role === 'editor', manageLocks: admin, manageBoard: admin, manageInstance: role === 'superadmin' },
   };
 }
-
-function sendJson(response, status, value) {
-  send(response, status, JSON.stringify(value), {
-    "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": "no-store",
-  });
+function securityHeaders(extra = {}) {
+  const collector = DEMO_ANALYTICS ? ` ${DEMO_ANALYTICS.origin}` : '';
+  return { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+    'Content-Security-Policy': `default-src 'self'; script-src 'self'${collector}; style-src 'self'; img-src 'self' data:${collector}; connect-src 'self'${collector}; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`, ...extra };
 }
-
-function isTrustedProxy(ip) {
-  if (TRUSTED_PROXIES.length > 0) {
-    return TRUSTED_PROXIES.includes(ip);
-  }
-  return (
-    ip === "127.0.0.1" ||
-    ip === "::1" ||
-    ip === "::ffff:127.0.0.1" ||
-    ip.startsWith("10.") ||
-    ip.startsWith("192.168.") ||
-    /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(ip) ||
-    /^fd[0-9a-f]{2}:/.test(ip) ||
-    /^::ffff:10\./.test(ip) ||
-    /^::ffff:192\.168\./.test(ip) ||
-    /^::ffff:172\.(1[6-9]|2[0-9]|3[0-1])\./.test(ip)
-  );
+function send(response, status, body, headers = {}) { response.writeHead(status, securityHeaders(headers)); response.end(body); }
+function sendJson(response, status, value, headers = {}) {
+  // Keep exception-derived JSON explicitly typed and escape HTML metacharacters
+  // on the wire without changing any JSON.parse value (unlike HTML entities).
+  response.writeHead(status, securityHeaders({ ...headers, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }));
+  response.end(JSON.stringify(value).replace(/[<>&]/g, (character) => ({ '<': '\\u003c', '>': '\\u003e', '&': '\\u0026' })[character]));
 }
-
-function isBoardSlug(value) {
-  return BOARD_SLUG_PATTERN.test(value);
+function checkPinRate(key, limit = 5) {
+  if (auth.throttle(key, limit)) return;
+  const retryAfter = Math.max(1, Math.ceil(((auth.attempts.get(key)?.until || Date.now() + 60000) - Date.now()) / 1000));
+  throw Object.assign(new Error('Too many PIN attempts. Try again shortly.'), { statusCode: 429, code: 'PIN_RATE_LIMITED', retryAfter });
 }
-
-function safeCompare(a, b) {
-  if (typeof a !== "string" || typeof b !== "string") {
-    return false;
-  }
-  const key = crypto.randomBytes(32);
-  const aHash = crypto.createHmac("sha256", key).update(a).digest();
-  const bHash = crypto.createHmac("sha256", key).update(b).digest();
-  return crypto.timingSafeEqual(aHash, bHash);
+const BODY_TIMEOUT_MS = TEST_CONFIG ? Number(process.env.FRIDGE_TEST_BODY_MS || 15000) : 15000;
+if (!Number.isSafeInteger(BODY_TIMEOUT_MS) || BODY_TIMEOUT_MS <= 0 || BODY_TIMEOUT_MS > 2147483647) throw new Error('Invalid body deadline.');
+const bufferedBodies = new WeakMap();
+function readRawBody(request, limit = MAX_BODY_BYTES) {
+  const buffer = bufferedBodies.get(request);
+  if (!buffer) throw new Error('Request body was not buffered.');
+  if (buffer.length > limit) fail(413, 'Request body too large.');
+  return buffer;
 }
-
-function getEditToken(request) {
-  const value = request.headers["x-fridge-edit-token"];
-  return typeof value === "string" && EDIT_TOKEN_PATTERN.test(value) ? value : null;
-}
-
-function canAdminister(request) {
-  if (!SELFHOST_ADMIN_TOKEN) {
-    return true;
-  }
-  return safeCompare(request.headers["x-selfhost-admin-token"], SELFHOST_ADMIN_TOKEN);
-}
-
-function hasUploadAdminToken(request) {
-  return Boolean(SELFHOST_ADMIN_TOKEN) && safeCompare(request.headers["x-selfhost-admin-token"], SELFHOST_ADMIN_TOKEN);
-}
-
-function canWriteBoard(request, saved) {
-  const supplied = getEditToken(request);
-  if (!supplied) {
-    return false;
-  }
-  return !saved || !saved.editToken || safeCompare(saved.editToken, supplied);
-}
-
-function clientKey(request, boardId) {
-  let ip = request.socket.remoteAddress || "unknown";
-  if (TRUST_PROXY && isTrustedProxy(ip)) {
-    const forwardedFor = request.headers["x-forwarded-for"];
-    if (typeof forwardedFor === "string") {
-      const parts = forwardedFor.split(",").map((s) => s.trim()).filter(Boolean);
-      let realIp = null;
-      for (let i = parts.length - 1; i >= 0; i -= 1) {
-        if (!isTrustedProxy(parts[i])) {
-          realIp = parts[i];
-          break;
-        }
-      }
-      ip = realIp || (parts.length > 0 ? parts[0] : ip);
-    }
-  }
-  return `${ip}:${boardId}`;
-}
-
-function checkWriteRateLimit(request, boardId) {
-  const now = Date.now();
-  const key = clientKey(request, boardId);
-  const bucket = writeRateBuckets.get(key) || [];
-  const recent = bucket.filter((timestamp) => now - timestamp < WRITE_RATE_WINDOW_MS);
-  if (recent.length >= WRITE_RATE_LIMIT) {
-    writeRateBuckets.set(key, recent);
-    return false;
-  }
-  recent.push(now);
-  writeRateBuckets.set(key, recent);
-  return true;
-}
-
-function readBody(request) {
-  return readRawBody(request, MAX_BODY_BYTES).then((buffer) => buffer.toString("utf8"));
-}
-
-async function readJsonBody(request, response) {
-  const raw = await readBody(request);
-  try {
-    return { ok: true, value: JSON.parse(raw) };
-  } catch (error) {
-    sendJson(response, 400, { error: "Invalid JSON." });
-    return { ok: false };
-  }
-}
-
-async function authorizeBoardWrite(request, response, boardId) {
-  const previous = await boardStore.readOptional(boardId);
-  if (!canWriteBoard(request, previous)) {
-    sendJson(response, 403, { error: "Valid edit token required." });
-    return { ok: false };
-  }
-  return { ok: true, previous };
-}
-
-function readBinaryBody(request) {
-  return readRawBody(request, MAX_UPLOAD_BYTES);
-}
-
-function readRawBody(request, maxBytes) {
+function bufferBody(request, limit) {
   return new Promise((resolve, reject) => {
-    const contentLength = Number(request.headers["content-length"] || 0);
-    if (contentLength > maxBytes) {
-      const error = new Error("Request body too large.");
-      error.statusCode = 413;
-      reject(error);
-      return;
-    }
-
-    let total = 0;
-    const chunks = [];
-    let tooLarge = false;
-
-    request.on("data", (chunk) => {
-      if (tooLarge) {
-        return;
-      }
-      total += chunk.length;
-      if (total > maxBytes) {
-        tooLarge = true;
-        const error = new Error("Request body too large.");
-        error.statusCode = 413;
-        reject(error);
-        return;
-      }
+    let size = 0; const chunks = [];
+    const cleanup = () => {
+      clearTimeout(timer);
+      request.removeListener('data', onData); request.removeListener('end', onEnd);
+      request.removeListener('error', onError); request.removeListener('aborted', onAbort);
+    };
+    const onError = (error) => {
+      cleanup(); chunks.length = 0; request.pause();
+      reject(Object.assign(error, { closeRequest: true }));
+    };
+    const onAbort = () => onError(Object.assign(new Error('Request aborted.'), { statusCode: 400 }));
+    const onData = (chunk) => {
+      size += chunk.length;
+      if (size > limit) return onError(Object.assign(new Error('Request body too large.'), { statusCode: 413 }));
       chunks.push(chunk);
-    });
-
-    request.on("end", () => {
-      if (!tooLarge) {
-        resolve(Buffer.concat(chunks));
-      }
-    });
-    request.on("error", reject);
+    };
+    const onEnd = () => { cleanup(); bufferedBodies.set(request, Buffer.concat(chunks, size)); resolve(); };
+    // An absolute deadline, not a socket idle timer: trickling bytes cannot renew it.
+    const timer = setTimeout(() => onError(Object.assign(new Error('Request body timed out.'), { statusCode: 408 })), BODY_TIMEOUT_MS);
+    if (Number(request.headers['content-length']) > limit) return onError(Object.assign(new Error('Request body too large.'), { statusCode: 413 }));
+    request.on('data', onData); request.on('end', onEnd);
+    request.on('error', onError); request.on('aborted', onAbort);
   });
 }
-
-function boardIdFromUploadRequest(request, url) {
-  const queryBoardId = url.searchParams.get("boardId");
-  const headerBoardId = request.headers["x-fridge-board-id"];
-  return queryBoardId || (typeof headerBoardId === "string" ? headerBoardId : "");
+async function readJson(request) {
+  let value;
+  try { value = JSON.parse((await readRawBody(request)).toString('utf8')); }
+  catch (error) { if (error.statusCode) throw error; fail(400, 'Invalid JSON.'); }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) fail(400, 'JSON object required.');
+  return value;
 }
-
-function boardIdFromPathname(pathname) {
+function clientIp(request) {
+  const ip = request.socket.remoteAddress || 'unknown';
+  const trusted = (process.env.FRIDGE_TRUSTED_PROXIES || '').split(',').map((v) => v.trim());
+  // Forwarded identity is accepted only from explicitly configured trusted proxies.
+  if (process.env.FRIDGE_TRUST_PROXY === '1' && trusted.includes(ip)) {
+    const forwarded = request.headers['x-forwarded-for'];
+    if (typeof forwarded === 'string') return forwarded.split(',').map((v) => v.trim()).reverse().find((v) => !trusted.includes(v)) || ip;
+  }
+  return ip;
+}
+function checkWriteRate(request, id) {
+  const now = Date.now();
+  for (const [key, bucket] of rateBuckets) if (bucket.until <= now) rateBuckets.delete(key);
+  const key = `${clientIp(request)}:${id}`;
+  const bucket = rateBuckets.get(key) || { count: 0, until: now + WRITE_WINDOW };
+  if (bucket.count >= WRITE_LIMIT || (!rateBuckets.has(key) && rateBuckets.size >= 4096)) fail(429, 'Too many write requests. Try again shortly.');
+  bucket.count++; rateBuckets.set(key, bucket);
+}
+async function getBoard(id) {
+  if (!BOARD_ID_PATTERN.test(id || '')) fail(400, 'Invalid board id.');
+  const result = await boardStore.read(id);
+  if (!result.ok) fail(result.status, result.error);
+  return result.value;
+}
+function checkGeneration(value) {
+  if (DEMO && value !== demoMeta.generation) fail(409, 'The demo has reset. Reload the board.', 'DEMO_RESET');
+}
+function bootstrapPayload(pathname = '/') {
   const match = pathname.match(/^\/b\/([a-z0-9][a-z0-9-]{2,62}[a-z0-9])$/);
-  return match ? match[1] : "";
+  return { mode: 'selfhost', boardId: DEMO && pathname === '/' ? 'demo-board' : match ? match[1] : '', apiBase: '/api/boards', legacyApiBase: '/api/fridges', demo: DEMO,
+    nextResetAt: demoMeta ? demoMeta.nextResetAt : null, generation: demoMeta ? demoMeta.generation : null,
+    ...(DEMO_ANALYTICS ? { analytics: DEMO_ANALYTICS } : {}),
+    capabilities: { namedBoards: true, fileStorage: true, pinRoles: true } };
 }
-
-function firstDateString(...dates) {
-  for (const date of dates) {
-    if (date) {
-      return date;
+async function initialize() {
+  if (DEMO) {
+    await fsp.mkdir(DEMO_ROOT, { recursive: true });
+    // Reject symlink aliases before any credentials, seed files or resets are written.
+    const realRoot = await fsp.realpath(DEMO_ROOT);
+    const candidates = [path.join(ROOT, 'server/data'), process.env.FRIDGE_DATA_DIR, process.env.FRIDGE_UPLOAD_DIR, process.env.BOARD_DIRECTORY_PATH].filter(Boolean);
+    for (const candidate of candidates) {
+      let realTarget = path.resolve(candidate);
+      try { realTarget = await fsp.realpath(candidate); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      if (pathsOverlap(realRoot, realTarget)) throw new Error('Demo root aliases production storage.');
     }
   }
-  return "";
+  await auth.initialize(process.env.FRIDGE_SUPERADMIN_PIN || process.env.SELFHOST_SUPERADMIN_PIN, process.env.FRIDGE_SUPERADMIN_PIN_HASH);
+  if (DEMO) {
+    try { demoMeta = JSON.parse(await fsp.readFile(path.join(DEMO_ROOT, 'demo.json'), 'utf8')); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (!demoMeta || !Number.isFinite(demoMeta.nextResetAt) || typeof demoMeta.generation !== 'string' || Date.now() >= demoMeta.nextResetAt || !(await boardStore.readOptional('demo-board'))) await resetDemo();
+    else scheduleReset();
+  }
 }
-
-function bootstrapPayload(pathname = "/") {
-  return {
-    mode: "selfhost",
-    boardId: boardIdFromPathname(pathname),
-    apiBase: "/api/boards",
-    legacyApiBase: "/api/fridges",
-    capabilities: {
-      namedBoards: true,
-      fileStorage: true,
-      editTokens: true,
-    },
-  };
-}
-
-async function listSelfhostBoards(request) {
-  const directoryBoards = await boardDirectory.list();
-  const savedBoards = await boardStore.list();
-  const canShowEditLinks = Boolean(SELFHOST_ADMIN_TOKEN) && canAdminister(request);
-  const bySlug = new Map();
-
-  for (const board of directoryBoards) {
-    bySlug.set(board.slug, {
-      slug: board.slug,
-      title: board.title,
-      createdAt: board.createdAt,
-      updatedAt: firstDateString(board.updatedAt, board.createdAt),
-      canEdit: false,
+function initializeServer() { return initialization ||= initialize(); }
+function scheduleReset() {
+  clearTimeout(demoTimer);
+  demoTimer = setTimeout(() => {
+    serial(async () => {
+      if (Date.now() >= demoMeta.nextResetAt) await resetDemo();
+      else scheduleReset();
+    }).catch((error) => {
+      logger.error(error);
+      demoTimer = setTimeout(scheduleReset, 1000);
+      demoTimer.unref();
     });
-  }
-
-  for (const saved of savedBoards) {
-    const existing = bySlug.get(saved.id) || {};
-    const board = {
-      slug: saved.id,
-      title: existing.title || titleFromSlug(saved.id),
-      createdAt: firstDateString(existing.createdAt, saved.savedAt, saved.updatedAt),
-      updatedAt: firstDateString(saved.updatedAt, saved.savedAt, existing.updatedAt, existing.createdAt),
-      canEdit: canShowEditLinks && Boolean(saved.editToken),
-    };
-    if (board.canEdit) {
-      board.editUrl = `/b/${saved.id}#${saved.editToken}`;
-    }
-    bySlug.set(saved.id, board);
-  }
-
-  return Array.from(bySlug.values())
-    .sort((a, b) => firstDateString(b.updatedAt, b.createdAt).localeCompare(firstDateString(a.updatedAt, a.createdAt)));
+  }, Math.max(1, demoMeta.nextResetAt - Date.now()));
+  demoTimer.unref();
 }
-
-async function handleBootstrap(request, response, url) {
-  const pathname = url.searchParams.get("path") || "/";
-  const boardId = boardIdFromPathname(pathname);
-  if (pathname !== "/" && !boardId) {
-    sendJson(response, 400, { error: "Invalid board path." });
-    return;
-  }
-  sendJson(response, 200, bootstrapPayload(pathname));
+let resetPending = null;
+const activeReads = new Set();
+async function resetDemo() {
+  // Readers see either complete generation; slow bodies never enter this gate.
+  resetPending = (async () => { await Promise.all([...activeReads]); await resetDemoContents(); })();
+  try { await resetPending; } finally { resetPending = null; }
 }
-
-async function handleBoardDirectory(request, response, pathname) {
-  if (pathname === "/api/selfhost/boards" && request.method === "GET") {
-    sendJson(response, 200, {
-      boards: await listSelfhostBoards(request),
-      adminRequired: Boolean(SELFHOST_ADMIN_TOKEN),
-      canEdit: canAdminister(request),
-    });
-    return;
-  }
-
-  if (pathname === "/api/selfhost/boards" && request.method === "POST") {
-    if (!canAdminister(request)) {
-      sendJson(response, 403, { error: "Self-host admin token required." });
-      return;
-    }
-
-    const body = await readJsonBody(request, response);
-    if (!body.ok) {
-      return;
-    }
-
-    const result = await boardDirectory.create(body.value || {});
-    if (!result.ok) {
-      sendJson(response, result.status, { error: result.error });
-      return;
-    }
-
-    const initialState = {
-      version: 1,
-      id: result.board.slug,
-      editToken: result.editToken,
-      savedAt: result.board.createdAt,
-      updatedAt: result.board.updatedAt,
-      revision: 0,
-      theme: "classic-white",
-      items: [],
-    };
-    await boardStore.write(result.board.slug, initialState);
-    sendJson(response, 201, {
-      board: result.board,
-      editToken: result.editToken,
-      url: `/b/${result.board.slug}#${result.editToken}`,
-    });
-    return;
-  }
-
-  const match = pathname.match(/^\/api\/selfhost\/boards\/([a-z0-9][a-z0-9-]{2,62}[a-z0-9])$/);
-  if (match && request.method === "DELETE") {
-    if (!canAdminister(request)) {
-      sendJson(response, 403, { error: "Self-host admin token required." });
-      return;
-    }
-    const slug = match[1];
-    const result = await boardDirectory.delete(slug);
-    const saved = await boardStore.readOptional(slug);
-    if (!result.ok && !saved) {
-      sendJson(response, result.status, { error: result.error });
-      return;
-    }
-    await boardStore.delete(slug);
-    sendJson(response, 200, { ok: true });
-    return;
-  }
-
-  sendJson(response, 404, { error: "Not found." });
+async function resetDemoContents() {
+  const next = { nextResetAt: Date.now() + RESET_MS, generation: crypto.randomBytes(16).toString('hex') };
+  await fsp.mkdir(DEMO_ROOT, { recursive: true });
+  // Publish the deadline last so a crashed reset is caught up on the next startup.
+  await fsp.rm(UPLOAD_DIR, { recursive: true, force: true });
+  await fsp.rm(DATA_DIR, { recursive: true, force: true });
+  boardStore.cache.clear();
+  const now = new Date().toISOString();
+  const seed = validateBoardState(createDemoSeed());
+  if (!seed.ok) throw new Error(`Invalid demo seed: ${seed.error}`);
+  await persistBoard('demo-board', { version: 1, id: 'demo-board', title: 'FridgeShare public demo', editorMode: 'open', revision: 0, savedAt: now, updatedAt: now, ...seed.value, generation: next.generation, changes: [] });
+  await boardDirectory.writeData({ version: 1, boards: [{ slug: 'demo-board', title: 'FridgeShare public demo', createdAt: now, updatedAt: now }] });
+  auth.revoke((session) => session.scope === 'board');
+  const temporary = path.join(DEMO_ROOT, 'demo.json.tmp');
+  await fsp.writeFile(temporary, JSON.stringify(next));
+  await fsp.rename(temporary, path.join(DEMO_ROOT, 'demo.json'));
+  demoMeta = next;
+  scheduleReset();
 }
-
-async function authorizeUpload(request, url) {
-  if (hasUploadAdminToken(request)) {
-    return { ok: true, boardId: "selfhost-uploads" };
+async function handleAuth(request, response, url) {
+  if (url.pathname === '/api/auth/unlock' && request.method === 'POST') {
+    // Rate limiting is deliberately before JSON parsing and any KDF work. A second
+    // scope-independent bucket prevents bypasses by changing board IDs/roles.
+    const ip = clientIp(request);
+    checkPinRate(`unlock-client:${ip}`, 60);
+    const input = await readJson(request);
+    let key; let value; let board;
+    if (input.scope === 'instance') { key = 'instance'; value = { scope: 'instance', role: 'superadmin' }; }
+    else if (input.scope === 'board' && ['admin', 'editor'].includes(input.role)) {
+      board = await getBoard(input.boardId);
+      key = `board:${board.id}:${input.role}`; value = { scope: 'board', boardId: board.id, role: input.role };
+    } else fail(400, 'Invalid unlock scope.');
+    checkPinRate(`unlock-scope:${ip}:${key}`);
+    if (!validPin(input.pin)) fail(400, 'PIN must be exactly eight digits.');
+    if (!await auth.verify(key, input.pin)) fail(403, 'Incorrect PIN.');
+    auth.attempts.delete(`unlock-scope:${ip}:${key}`);
+    const session = auth.issue(value);
+    return sendJson(response, 200, { session, access: accessFor({ headers: { 'x-fridge-session': session } }, board) });
   }
-
-  const boardId = boardIdFromUploadRequest(request, url);
-  if (!boardId || !BOARD_ID_PATTERN.test(boardId)) {
-    return { ok: false, status: 400, error: "Valid board id required." };
+  if (url.pathname === '/api/auth/session' && request.method === 'GET') {
+    const id = url.searchParams.get('boardId');
+    return sendJson(response, 200, { access: accessFor(request, id ? await getBoard(id) : null) });
   }
-
-  const saved = await boardStore.readOptional(boardId);
-  if (!saved || !canWriteBoard(request, saved)) {
-    return { ok: false, status: 403, error: "Valid edit token required." };
+  if (url.pathname === '/api/auth/activity' && request.method === 'POST') {
+    const input = await readJson(request);
+    const board = input.boardId ? await getBoard(input.boardId) : null;
+    const session = auth.session(token(request));
+    if (session && (session.scope === 'instance' || (board && session.boardId === board.id))) auth.activity(token(request));
+    return sendJson(response, 200, { access: accessFor(request, board) });
   }
-
-  return { ok: true, boardId };
+  if (url.pathname === '/api/auth/signout' && request.method === 'POST') {
+    auth.sessions.delete(token(request)); return sendJson(response, 200, { ok: true });
+  }
+  fail(405, 'Method not allowed.');
 }
-
-async function handleUpload(request, response, url) {
-  if (request.method !== "POST") {
-    sendJson(response, 405, { error: "Method not allowed." });
-    return;
-  }
-
-  const auth = await authorizeUpload(request, url);
-  if (!auth.ok) {
-    sendJson(response, auth.status, { error: auth.error });
-    return;
-  }
-
-  if (!checkWriteRateLimit(request, auth.boardId)) {
-    sendJson(response, 429, { error: "Too many write requests. Try again shortly." });
-    return;
-  }
-
-  const buffer = await readBinaryBody(request);
-  const result = await imageStore.write({
-    buffer,
-    contentType: request.headers["content-type"],
-  });
-  if (!result.ok) {
-    sendJson(response, result.status, { error: result.error });
-    return;
-  }
-
-  sendJson(response, 201, {
-    src: `/api/assets/${result.assetId}`,
-    assetId: result.assetId,
-    contentType: result.contentType,
-    byteSize: result.byteSize,
-  });
-}
-
-async function handleAsset(request, response, pathname) {
-  if (request.method !== "GET" && request.method !== "HEAD") {
-    sendJson(response, 405, { error: "Method not allowed." });
-    return;
-  }
-
-  const match = pathname.match(/^\/api\/assets\/([^/?#]+)$/);
-  if (!match || !isValidAssetId(match[1])) {
-    sendJson(response, 400, { error: "Invalid asset id." });
-    return;
-  }
-
-  const result = await imageStore.read(match[1]);
-  if (!result.ok) {
-    sendJson(response, result.status, { error: result.error });
-    return;
-  }
-
-  response.writeHead(200, securityHeaders({
-    "Content-Type": result.contentType,
-    "Content-Length": String(result.byteSize),
-    "Cache-Control": "public, max-age=31536000, immutable",
-  }));
-  if (request.method === "HEAD") {
-    response.end();
-    return;
-  }
-  response.end(result.buffer);
-}
-
-async function handleApi(request, response, pathname) {
-  const changesMatch = pathname.match(/^\/api\/(?:boards|fridges)\/([a-z0-9-]{4,64})\/changes$/);
-  if (changesMatch) {
-    await handleBoardChanges(request, response, changesMatch[1]);
-    return;
-  }
-
-  const match = pathname.match(/^\/api\/(?:boards|fridges)\/([a-z0-9-]{4,64})$/);
-  if (!match) {
-    sendJson(response, 404, { error: "Not found." });
-    return;
-  }
-
-  const boardId = match[1];
-
-  if ((request.method === "PUT" || request.method === "PATCH" || request.method === "DELETE") && !checkWriteRateLimit(request, boardId)) {
-    sendJson(response, 429, { error: "Too many write requests. Try again shortly." });
-    return;
-  }
-
-  if (request.method === "GET") {
-    await handleBoardRead(response, boardId);
-    return;
-  }
-
-  if (request.method === "PUT") {
-    await handleBoardReplace(request, response, boardId);
-    return;
-  }
-
-  if (request.method === "PATCH") {
-    await handleBoardPatch(request, response, boardId);
-    return;
-  }
-
-  if (request.method === "DELETE") {
-    await handleBoardDelete(request, response, boardId);
-    return;
-  }
-
-  sendJson(response, 405, { error: "Method not allowed." });
-}
-
-async function handleBoardRead(response, boardId) {
-  const result = await boardStore.read(boardId);
-  if (!result.ok) {
-    sendJson(response, result.status, { error: result.error });
-    return;
-  }
-  await boardDirectory.touch(boardId);
-  sendJson(response, 200, publicBoardState(result.value));
-}
-
-async function handleBoardReplace(request, response, boardId) {
-  const body = await readJsonBody(request, response);
-  if (!body.ok) {
-    return;
-  }
-  const parsed = body.value;
-
-  const auth = await authorizeBoardWrite(request, response, boardId);
-  if (!auth.ok) {
-    return;
-  }
-  const previous = auth.previous;
-
-  const previousRevision = getRevision(previous);
-  if (
-    previous &&
-    parsed.forceOverwrite !== true &&
-    Number.isSafeInteger(parsed.baseRevision) &&
-    parsed.baseRevision < previousRevision
-  ) {
-    sendJson(response, 409, {
-      error: "Board has newer changes. Reload the latest board before saving.",
-      revision: previousRevision,
-    });
-    return;
-  }
-
-  const state = validateBoardState(parsed);
-  if (!state.ok) {
-    sendJson(response, 400, { error: state.error });
-    return;
-  }
-
-  const savedAt = new Date().toISOString();
-  const payload = {
-    version: 1,
-    id: boardId,
-    editToken: previous && previous.editToken ? previous.editToken : getEditToken(request),
-    savedAt,
-    updatedAt: savedAt,
-    revision: previousRevision + 1,
-    theme: state.value.theme,
-    items: state.value.items,
-    changes: previous && Array.isArray(previous.changes) ? previous.changes : [],
-  };
-
-  const result = await boardStore.write(boardId, payload);
-  if (!result.ok) {
-    sendJson(response, result.status, { error: result.error });
-    return;
-  }
-  sendJson(response, 200, publicBoardState(result.value));
-}
-
-async function handleBoardPatch(request, response, boardId) {
-  const body = await readJsonBody(request, response);
-  if (!body.ok) {
-    return;
-  }
-  const parsed = body.value;
-
-  const auth = await authorizeBoardWrite(request, response, boardId);
-  if (!auth.ok) {
-    return;
-  }
-  const previous = auth.previous;
-  if (!previous) {
-    sendJson(response, 404, { error: "Board not found." });
-    return;
-  }
-
-  const result = applyBoardOps(previous, parsed);
-  if (!result.ok) {
-    sendJson(response, 400, { error: result.error });
-    return;
-  }
-  if (!result.duplicate) {
-    const written = await boardStore.write(boardId, result.value);
-    if (!written.ok) {
-      sendJson(response, written.status, { error: written.error });
-      return;
-    }
-  }
-  await boardDirectory.touch(boardId);
-  sendJson(response, 200, {
-    ...publicBoardState(result.value),
-    change: result.change,
-    duplicate: result.duplicate,
-  });
-}
-
-async function handleBoardDelete(request, response, boardId) {
-  const previous = await boardStore.readOptional(boardId);
-  if (!canWriteBoard(request, previous)) {
-    sendJson(response, 403, { error: "Valid edit token required." });
-    return;
-  }
-
-  await boardStore.delete(boardId);
+async function handleInstancePin(request, response) {
+  if (request.method !== 'PUT') fail(405, 'Method not allowed.');
+  requireCapability(request, null, 'manageInstance');
+  checkPinRate(`change-instance:${clientIp(request)}`);
+  const input = await readJson(request);
+  if (!await auth.verify('instance', input.currentPin)) fail(403, 'Incorrect current PIN.');
+  await auth.setPin('instance', input.newPin);
+  auth.revoke((session) => session.scope === 'instance');
   sendJson(response, 200, { ok: true });
 }
-
-async function handleBoardChanges(request, response, boardId) {
-  if (request.method !== "GET") {
-    sendJson(response, 405, { error: "Method not allowed." });
-    return;
+async function listSelfhostBoards() {
+  const boards = await boardStore.list();
+  return boards.map((board) => ({ slug: board.id, title: board.title || board.id, createdAt: board.savedAt, updatedAt: board.updatedAt, editorMode: board.editorMode, url: `/b/${board.id}` }));
+}
+async function deleteBoard(request, response, id) {
+  requireCapability(request, null, 'manageInstance');
+  if (DEMO) fail(403, 'Demo board deletion is disabled.');
+  await getBoard(id);
+  await boardDirectory.delete(id); await boardStore.delete(id); await auth.deleteBoard(id);
+  sendJson(response, 200, { ok: true });
+}
+async function handleDirectory(request, response, url) {
+  if (url.pathname === '/api/selfhost/boards' && request.method === 'GET') return sendJson(response, 200, { boards: legacyPinUpgrade.list(await listSelfhostBoards(), request), adminRequired: true, canEdit: accessFor(request, null).capabilities.manageInstance });
+  const setup = url.pathname.match(/^\/api\/selfhost\/boards\/([a-z0-9-]{4,64})\/admin-pin$/);
+  if (setup) {
+    if (request.method !== 'POST') fail(405, 'Method not allowed.');
+    return sendJson(response, 200, await legacyPinUpgrade.initialize(request, setup[1], await readJson(request)));
   }
-  if (!BOARD_ID_PATTERN.test(boardId)) {
-    sendJson(response, 400, { error: "Invalid board id." });
-    return;
+  if (url.pathname === '/api/selfhost/boards' && request.method === 'POST') {
+    requireCapability(request, null, 'manageInstance');
+    if (DEMO) fail(403, 'Demo board creation is disabled.');
+    const input = await readJson(request);
+    if (typeof input.slug !== 'string' || !BOARD_SLUG_PATTERN.test(input.slug)) fail(400, 'Invalid board slug.');
+    if (!validPin(input.adminPin) || !['open', 'pin'].includes(input.editorMode) || (input.editorMode === 'pin' && !validPin(input.editorPin))) fail(400, 'Valid admin PIN and editor mode/PIN required.');
+    if (await boardStore.readOptional(input.slug)) fail(409, 'Board already exists.');
+    const result = await boardDirectory.create(input);
+    if (!result.ok) fail(result.status, result.error);
+    await auth.setPin(`board:${input.slug}:admin`, input.adminPin);
+    if (input.editorMode === 'pin') await auth.setPin(`board:${input.slug}:editor`, input.editorPin);
+    await persistBoard(input.slug, { version: 1, id: input.slug, title: result.board.title, editorMode: input.editorMode, savedAt: result.board.createdAt, updatedAt: result.board.updatedAt, revision: 0, theme: 'classic-white', items: [], changes: [] });
+    return sendJson(response, 201, { board: { ...result.board, editorMode: input.editorMode }, url: `/b/${input.slug}` });
   }
-
-  const since = Number(new URL(request.url, `http://${request.headers.host}`).searchParams.get("since") || 0);
-  const sinceRevision = Number.isSafeInteger(since) && since >= 0 ? since : 0;
-  const result = await boardStore.read(boardId);
-  if (!result.ok) {
-    sendJson(response, result.status, { error: result.error });
-    return;
+  const match = url.pathname.match(/^\/api\/selfhost\/boards\/([a-z0-9-]{4,64})$/);
+  if (match && request.method === 'DELETE') return deleteBoard(request, response, match[1]);
+  fail(404, 'Not found.');
+}
+async function handleSettings(request, response, board, action) {
+  requireCapability(request, board, 'manageBoard');
+  if (action === 'settings' && request.method === 'GET') return sendJson(response, 200, { title: board.title, editorMode: board.editorMode });
+  if (action === 'admin-pin' && request.method === 'PUT') {
+    checkPinRate(`change-admin:${clientIp(request)}`);
+    const input = await readJson(request);
+    if (!await auth.verify(`board:${board.id}:admin`, input.currentPin)) fail(403, 'Incorrect current PIN.');
+    await auth.setPin(`board:${board.id}:admin`, input.newPin);
+    auth.revoke((session) => session.boardId === board.id && session.role === 'admin');
+    return sendJson(response, 200, { ok: true });
   }
-
-  const revision = getRevision(result.value);
-  const history = Array.isArray(result.value.changes) ? result.value.changes : [];
-  const changes = publicBoardChanges(result.value, sinceRevision);
-  const oldestRevision = history.length ? history[0].revision : revision;
-  const newestRevision = history.length ? history[history.length - 1].revision : 0;
-  const needsSnapshot = sinceRevision > 0 && sinceRevision < revision && (
-    history.length === 0 ||
-    sinceRevision < oldestRevision - 1 ||
-    newestRevision < revision
-  );
-  sendJson(response, 200, {
-    revision,
-    changes,
-    needsSnapshot,
-    ...(needsSnapshot ? { state: publicBoardState(result.value) } : {}),
+  if (action === 'settings' && request.method === 'PATCH') {
+    const input = await readJson(request);
+    if (input.editorMode !== undefined && !['open', 'pin'].includes(input.editorMode)) fail(400, 'Invalid editor mode.');
+    const mode = input.editorMode || board.editorMode;
+    if (input.title !== undefined && (typeof input.title !== 'string' || !input.title.trim() || input.title.length > 80)) fail(400, 'Invalid board title.');
+    if (input.editorPin !== undefined && !validPin(input.editorPin)) fail(400, 'PIN must be exactly eight digits.');
+    if (mode === 'pin' && !input.editorPin && !auth.credentials[`board:${board.id}:editor`]) fail(400, 'Editor PIN required.');
+    if (input.editorPin) await auth.setPin(`board:${board.id}:editor`, input.editorPin);
+    if (input.editorPin || mode !== board.editorMode) auth.revoke((session) => session.boardId === board.id && session.role === 'editor');
+    const next = { ...board, title: input.title === undefined ? board.title : input.title.trim(), editorMode: mode };
+    await persistBoard(board.id, next);
+    return sendJson(response, 200, { title: next.title, editorMode: next.editorMode });
+  }
+  fail(405, 'Method not allowed.');
+}
+function requireUploadedDemoImages(input) {
+  if (!DEMO) return;
+  const check = (src) => {
+    if (typeof src === 'string' && /^data:/i.test(src)) {
+      fail(415, 'Use photo upload so images can be validated before sharing.', 'INLINE_IMAGES_DISABLED');
+    }
+  };
+  for (const item of Array.isArray(input.items) ? input.items : []) check(item?.src);
+  for (const op of Array.isArray(input.ops) ? input.ops : []) {
+    check(op?.item?.src);
+    check(op?.patch?.src);
+  }
+}
+async function handleBoardApi(request, response, url) {
+  const match = url.pathname.match(/^\/api\/(?:boards|fridges)\/([a-z0-9-]{4,64})(?:\/(changes|settings|admin-pin))?$/);
+  if (!match) fail(404, 'Not found.');
+  const id = match[1]; const action = match[2];
+  if (request.method === 'DELETE' && !action) return deleteBoard(request, response, id);
+  const board = await getBoard(id);
+  if (action === 'settings' || action === 'admin-pin') return handleSettings(request, response, board, action);
+  if (request.method === 'GET') {
+    if (!action) return sendJson(response, 200, publicBoardState(board));
+    const input = Number(url.searchParams.get('since') || 0);
+    const since = Number.isSafeInteger(input) && input >= 0 ? input : 0;
+    const history = board.changes || [];
+    const revision = getRevision(board);
+    const needsSnapshot = since > revision || (since < revision && (!history.length || since < history[0].revision - 1 || history.at(-1).revision < revision));
+    return sendJson(response, 200, { revision, generation: board.generation || null, changes: publicBoardChanges(board, since), needsSnapshot, ...(needsSnapshot ? { state: publicBoardState(board) } : {}) });
+  }
+  if (action) fail(405, 'Method not allowed.');
+  if (!['PUT', 'PATCH'].includes(request.method)) fail(405, 'Method not allowed.');
+  const access = requireCapability(request, board, request.method === 'PUT' ? 'manageBoard' : 'editItems');
+  checkWriteRate(request, id);
+  const input = await readJson(request);
+  checkGeneration(input.generation);
+  // Legacy inline photos remain supported on private installs, but may not bypass
+  // upload decoding, pixel limits and metadata removal in the public sandbox.
+  requireUploadedDemoImages(input);
+  if (request.method === 'PUT') {
+    if (input.forceOverwrite !== true && Number.isSafeInteger(input.baseRevision) && input.baseRevision < board.revision) fail(409, 'Board has newer changes.', 'REVISION_CONFLICT');
+    const state = validateBoardState({ ...input, bounds: Object.prototype.hasOwnProperty.call(input, 'bounds') ? input.bounds : board.bounds });
+    if (!state.ok) fail(state.status || 400, state.error, state.code);
+    const now = new Date().toISOString();
+    const written = await persistBoard(id, { ...board, ...state.value, revision: board.revision + 1, savedAt: now, updatedAt: now });
+    return sendJson(response, 200, publicBoardState(written.value));
+  }
+  const result = applyBoardOps(board, input, { canManage: access.capabilities.manageLocks });
+  if (!result.ok) fail(result.status || 400, result.error, result.code);
+  if (!result.duplicate) result.value = (await persistBoard(id, result.value)).value;
+  // Persistence may prune further to satisfy its serialized-byte budget.
+  result.change = result.value.changes.find(change => change.opId === input.opId) || null;
+  sendJson(response, 200, { ...publicBoardState(result.value), change: result.change, duplicate: result.duplicate });
+}
+async function handleUpload(request, response, url) {
+  if (request.method !== 'POST') fail(405, 'Method not allowed.');
+  const board = await getBoard(url.searchParams.get('boardId'));
+  requireCapability(request, board, 'editItems');
+  checkGeneration(request.headers['x-fridge-generation']);
+  checkWriteRate(request, board.id);
+  const buffer = await readRawBody(request, MAX_UPLOAD_BYTES);
+  const result = await imageStore.write({ buffer, contentType: request.headers['content-type'] });
+  if (!result.ok) fail(result.status, result.error);
+  sendJson(response, 201, { src: `/api/assets/${result.assetId}`, assetId: result.assetId, contentType: result.contentType, byteSize: result.byteSize, generation: board.generation || null });
+}
+async function handleAsset(request, response, url) {
+  if (!['GET', 'HEAD'].includes(request.method)) fail(405, 'Method not allowed.');
+  const id = url.pathname.slice('/api/assets/'.length);
+  if (!isValidAssetId(id)) fail(400, 'Invalid asset id.');
+  const result = await imageStore.read(id);
+  if (!result.ok) fail(result.status, result.error);
+  send(response, 200, request.method === 'HEAD' ? undefined : result.buffer, { 'Content-Type': result.contentType, 'Content-Length': String(result.byteSize), 'Cache-Control': DEMO ? 'no-store' : 'public, max-age=31536000, immutable' });
+}
+const staticFiles = new Map([['/styles.css', 'styles.css'], ...['emoji-data', 'fridge-bounds', 'fridge-items', 'fridge-themes', 'fridge-storage', 'fridge-canvas', 'fridge-access', 'demo-analytics', 'app-local', 'app-fridge', 'app-selfhost'].map((name) => [`/src/${name}.js`, `src/${name}.js`])]);
+async function handleDemoAsset(request, response, url) {
+  if (!['GET', 'HEAD'].includes(request.method)) fail(405, 'Method not allowed.');
+  const match = url.pathname.match(/^\/api\/demo-assets\/(cat|dog)\.jpg$/);
+  if (!match) fail(404, 'Not found.');
+  const bytes = await fsp.readFile(path.join(__dirname, 'demo-assets', `${match[1]}.jpg`));
+  send(response, 200, request.method === 'HEAD' ? undefined : bytes, {
+    'Content-Type': 'image/jpeg', 'Content-Length': String(bytes.length), 'Cache-Control': 'no-cache',
   });
 }
-
-function staticPath(pathname) {
-  if (pathname === "/") {
-    return { filePath: path.join(ROOT, "selfhost.html") };
-  }
-  if (pathname === "/local") {
-    return { filePath: path.join(ROOT, "index.html") };
-  }
-  if (/^\/b\/[a-z0-9][a-z0-9-]{2,62}[a-z0-9]$/.test(pathname)) {
-    return { filePath: path.join(ROOT, "fridge.html") };
-  }
-
-  let decoded;
-  try {
-    decoded = decodeURIComponent(pathname);
-  } catch (error) {
-    return { status: 404 };
-  }
-
-  if (decoded.includes("..")) {
-    return { status: 403 };
-  }
-
-  const relativePath = staticFiles.get(decoded);
-  return relativePath
-    ? { filePath: path.join(ROOT, relativePath) }
-    : { status: 404 };
+async function handleStatic(request, response, url) {
+  if (!['GET', 'HEAD'].includes(request.method)) fail(405, 'Method not allowed.');
+  let pathname;
+  try { pathname = decodeURIComponent(url.pathname); } catch { fail(404, 'Not found.'); }
+  if (pathname.includes('..')) fail(403, 'Forbidden');
+  const relative = pathname === '/' ? DEMO ? 'fridge.html' : 'selfhost.html' : pathname === '/selfhost' ? 'selfhost.html' : pathname === '/local' ? 'index.html' : /^\/b\/[a-z0-9][a-z0-9-]{2,62}[a-z0-9]$/.test(pathname) ? 'fridge.html' : staticFiles.get(pathname);
+  if (!relative) fail(404, 'Not found.');
+  const filePath = path.join(ROOT, relative);
+  const mime = { '.js': 'text/javascript; charset=utf-8', '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8' };
+  const stat = await fsp.stat(filePath);
+  response.writeHead(200, securityHeaders({ 'Content-Type': mime[path.extname(relative)] || 'application/octet-stream', 'Content-Length': String(stat.size), 'Cache-Control': 'no-cache' }));
+  if (request.method === 'HEAD') response.end(); else fs.createReadStream(filePath).pipe(response);
 }
-
-async function handleStatic(request, response, pathname) {
-  const target = staticPath(pathname);
-  if (!target.filePath) {
-    send(response, target.status || 404, target.status === 403 ? "Forbidden" : "Not found");
-    return;
-  }
-
-  try {
-    const stat = await fsp.stat(target.filePath);
-    if (!stat.isFile()) {
-      send(response, 404, "Not found");
-      return;
-    }
-
-    const extension = path.extname(target.filePath);
-    response.writeHead(200, {
-      ...securityHeaders({
-        "Content-Type": mimeTypes[extension] || "application/octet-stream",
-        "Cache-Control": "no-cache",
-      }),
-    });
-    fs.createReadStream(target.filePath).pipe(response);
-  } catch (error) {
-    if (error.code === "ENOENT") {
-      send(response, 404, "Not found");
-      return;
-    }
-    throw error;
-  }
-}
-
 const server = http.createServer(async (request, response) => {
   try {
-    const url = new URL(request.url, `http://${request.headers.host}`);
-    if (url.pathname === "/api/bootstrap") {
-      await handleBootstrap(request, response, url);
-      return;
+    const url = new URL(request.url, 'http://localhost');
+    const isRead = ['GET', 'HEAD'].includes(request.method);
+    // Admission includes ingestion, serialized queue, handler and response lifetime.
+    if (activeRequests >= MAX_ACTIVE_REQUESTS || (!isRead && activeMutations >= MAX_ACTIVE_MUTATIONS)) {
+      throw Object.assign(new Error('Server is busy. Try again shortly.'), { statusCode: 503, code: 'SERVER_BUSY', retryAfter: 1, closeRequest: true });
     }
-
-    if (url.pathname === "/api/selfhost/uploads") {
-      await handleUpload(request, response, url);
-      return;
-    }
-
-    if (url.pathname.startsWith("/api/selfhost/")) {
-      await handleBoardDirectory(request, response, url.pathname);
-      return;
-    }
-
-    if (url.pathname.startsWith("/api/assets/")) {
-      await handleAsset(request, response, url.pathname);
-      return;
-    }
-
-    if (url.pathname.startsWith("/api/")) {
-      await handleApi(request, response, url.pathname);
-      return;
-    }
-
-    if (request.method !== "GET" && request.method !== "HEAD") {
-      send(response, 405, "Method not allowed");
-      return;
-    }
-
-    await handleStatic(request, response, url.pathname);
-  } catch (error) {
-    if (!response.headersSent) {
-      if (error.statusCode === 413) {
-        sendJson(response, 413, { error: "Request body too large." });
-        return;
+    activeRequests++; if (!isRead) activeMutations++;
+    let handling = true; let ended = false; let released = false;
+    const release = () => {
+      if (handling || !ended || released) return;
+      released = true; activeRequests--; if (!isRead) activeMutations--;
+      bufferedBodies.delete(request);
+    };
+    request.releaseAdmission = () => { handling = false; release(); };
+    response.once('finish', () => { ended = true; release(); });
+    response.once('close', () => { ended = true; release(); });
+    if (!isRead) await bufferBody(request, url.pathname === '/api/selfhost/uploads' ? MAX_UPLOAD_BYTES : MAX_BODY_BYTES);
+    await initializeServer();
+    const dispatch = async () => {
+      if (url.pathname === '/api/bootstrap') {
+        if (request.method !== 'GET') fail(405, 'Method not allowed.');
+        const pathname = url.searchParams.get('path') || '/';
+        if (pathname !== '/' && !/^\/b\/[a-z0-9][a-z0-9-]{2,62}[a-z0-9]$/.test(pathname)) fail(400, 'Invalid board path.');
+        return sendJson(response, 200, bootstrapPayload(pathname));
       }
-      logger.error(error);
-      sendJson(response, 500, { error: "Internal server error." });
+      if (url.pathname.startsWith('/api/auth/')) return await handleAuth(request, response, url);
+      if (url.pathname === '/api/instance/pin') return await handleInstancePin(request, response);
+      if (url.pathname === '/api/selfhost/uploads') return await handleUpload(request, response, url);
+      if (url.pathname.startsWith('/api/selfhost/')) return await handleDirectory(request, response, url);
+      if (url.pathname.startsWith('/api/assets/')) return await handleAsset(request, response, url);
+      if (url.pathname.startsWith('/api/demo-assets/')) return await handleDemoAsset(request, response, url);
+      if (url.pathname.startsWith('/api/')) return await handleBoardApi(request, response, url);
+      await handleStatic(request, response, url);
+    };
+    if (!isRead) {
+      await serial(async () => {
+        if (DEMO && Date.now() >= demoMeta.nextResetAt) await resetDemo();
+        // All handlers now authorize against live state after bounded ingestion.
+        await dispatch();
+      });
     } else {
-      logger.error(error);
-      response.end();
-    }
-  }
-});
-
-async function resolveAdminToken() {
-  if (SELFHOST_ADMIN_TOKEN) {
-    return;
-  }
-  try {
-    const stored = (await fsp.readFile(ADMIN_TOKEN_FILE, "utf8")).trim();
-    if (stored) {
-      SELFHOST_ADMIN_TOKEN = stored;
-      return;
+      if (DEMO && Date.now() >= demoMeta.nextResetAt) await serial(async () => {
+        if (Date.now() >= demoMeta.nextResetAt) await resetDemo();
+      });
+      while (resetPending) await resetPending;
+      let release;
+      const reading = new Promise((resolve) => { release = resolve; });
+      activeReads.add(reading);
+      try { await dispatch(); } finally { activeReads.delete(reading); release(); }
     }
   } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-  }
-  SELFHOST_ADMIN_TOKEN = randomToken();
-  await fsp.mkdir(path.dirname(ADMIN_TOKEN_FILE), { recursive: true });
-  await fsp.writeFile(ADMIN_TOKEN_FILE, SELFHOST_ADMIN_TOKEN + "\n", { mode: 0o600 });
-}
-
-if (require.main === module) {
-  resolveAdminToken()
-    .then(() => {
-      server.listen(PORT);
-    })
-    .catch((error) => {
-      logger.error("Failed to resolve admin token:", error);
-      process.exit(1);
-    });
-}
-
-module.exports = {
-  bootstrapPayload,
-  resolveAdminToken,
-  safeCompare,
-  server,
-  validateBoardState,
-};
+    if (error.closeRequest) {
+      response.setHeader('Connection', 'close');
+      response.once('finish', () => request.destroy());
+      if (request.aborted) request.destroy();
+    }
+    if (!response.headersSent) {
+      if (!error.statusCode) logger.error(error);
+      const status = error.statusCode || 500;
+      const codes = { 400: 'INVALID_REQUEST', 401: 'SESSION_EXPIRED', 403: 'FORBIDDEN', 404: 'NOT_FOUND', 405: 'METHOD_NOT_ALLOWED', 408: 'REQUEST_TIMEOUT', 409: 'CONFLICT', 413: 'PAYLOAD_TOO_LARGE', 415: 'UNSUPPORTED_MEDIA_TYPE', 429: 'RATE_LIMITED' };
+      const code = error.statusCode && error.code || codes[status] || 'INTERNAL_ERROR';
+      sendJson(response, status, { error: error.statusCode ? error.message : 'Internal server error.', code, ...(code === 'DEMO_RESET' ? { generation: demoMeta.generation, nextResetAt: demoMeta.nextResetAt } : {}) }, error.retryAfter ? { 'Retry-After': String(error.retryAfter) } : {});
+    } else response.end();
+  } finally { request.releaseAdmission?.(); }
+});
+if (require.main === module) initializeServer().then(() => server.listen(Number(process.env.PORT || 4173))).catch((error) => { logger.error(error); process.exitCode = 1; });
+module.exports = { bootstrapPayload, initializeServer, safeCompare, server, validateBoardState };

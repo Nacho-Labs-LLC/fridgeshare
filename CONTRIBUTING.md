@@ -2,11 +2,16 @@
 
 ## Running locally
 
-Node.js 20+ required. No install step - zero npm dependencies.
+Node.js 26+ required. Install the locked dependencies first. The server uses
+`pino` for logging and `sharp` for bounded image decoding and re-encoding.
 
 ```sh
-npm test      # run the full test suite
-npm start     # start the server at http://localhost:4173
+npm ci
+npm run check          # syntax and full Node unit/API suite
+npx playwright install chromium
+CI=1 npm run test:e2e  # full Chromium browser suite
+npm run test:runtime  # Docker build/persistence/demo smoke (requires Docker daemon)
+npm start             # start the server at http://localhost:4173
 ```
 
 ## Project layout
@@ -18,8 +23,8 @@ npm start     # start the server at http://localhost:4173
 
 ## Guidelines
 
-- Keep zero production npm dependencies. Use Node.js built-ins.
-- All changes must pass `npm test` before opening a PR.
+- Prefer Node.js built-ins; add production dependencies only for a concrete need.
+- Run the applicable check, browser and runtime gates before opening a PR; report unavailable gates rather than claiming they passed.
 - Follow the existing style: no bundler, no TypeScript, no frameworks.
 - Core logic (`core/`) must stay I/O-free and focused on board state behavior.
 

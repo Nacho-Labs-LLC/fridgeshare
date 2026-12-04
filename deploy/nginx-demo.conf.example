@@ -1,0 +1,58 @@
+# Example for standard Nginx, included inside http {}. Not a ready-made NPM
+# Advanced-tab fragment. Replace hostname/certificate paths for YOUR setup.
+# demo.fridgeshare.com is a proposed hostname, not a claim of existing DNS/TLS.
+# Nginx and fridge-demo must share the private Docker network from Compose.
+limit_req_zone $binary_remote_addr zone=fridge_demo_api:10m rate=10r/s;
+limit_conn_zone $binary_remote_addr zone=fridge_demo_client:1m;
+limit_conn_zone $server_name zone=fridge_demo_total:1m;
+
+server {
+    listen 80;
+    server_name demo.fridgeshare.com;
+    return 308 https://demo.fridgeshare.com$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name demo.fridgeshare.com;
+    ssl_certificate /etc/nginx/certs/demo/fullchain.pem;
+    ssl_certificate_key /etc/nginx/certs/demo/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    add_header Strict-Transport-Security "max-age=86400" always;
+
+    client_max_body_size 4m;
+    client_header_timeout 10s;
+    client_body_timeout 15s;
+    send_timeout 15s;
+    limit_conn fridge_demo_client 8;
+    limit_conn fridge_demo_total 64;
+    limit_conn_status 429;
+
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-Proto $scheme;
+    # Overwrite, never append visitor-supplied identities. Trust only this proxy
+    # in FRIDGE_TRUSTED_PROXIES. Configure real_ip separately if using a CDN.
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 20s;
+    proxy_send_timeout 15s;
+    proxy_request_buffering on;
+    proxy_buffering on;
+    proxy_max_temp_file_size 0;
+
+    # Public demo has no administrative provisioning. A private household
+    # installation must NOT copy these route restrictions blindly.
+    location = /api/auth/unlock { return 403; }
+    location ^~ /api/instance/ { return 404; }
+
+    location /api/ {
+        limit_req zone=fridge_demo_api burst=20 nodelay;
+        limit_req_status 429;
+        proxy_pass http://fridge-demo:4173;
+    }
+    location / {
+        proxy_pass http://fridge-demo:4173;
+    }
+}

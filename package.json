@@ -1,6 +1,6 @@
 {
   "name": "fridgeshare",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Self-hosted virtual fridge board for sharing notes, photos, and magnets with your household",
   "private": true,
   "homepage": "https://github.com/nacho-labs-llc/fridgeshare#readme",
@@ -24,7 +24,7 @@
     "test": "node --test test/*.test.js",
     "test:e2e": "playwright test",
     "test:runtime": "node --test test/runtime/docker-smoke.test.js",
-    "check": "node --check core/board-state.js && node --check apps/selfhost/board-directory-store.js && node --check apps/selfhost/file-board-store.js && node --check apps/selfhost/file-image-store.js && node --check apps/selfhost/server.js && node --check src/app-selfhost.js && node --check src/fridge-items.js && node --check src/fridge-themes.js && node --check src/fridge-storage.js && node --check src/fridge-canvas.js && node --check src/app-local.js && node --check src/app-fridge.js && node --check server/index.js && node --test test/*.test.js"
+    "check": "node --check core/board-state.js && node --check apps/selfhost/board-directory-store.js && node --check apps/selfhost/file-board-store.js && node --check apps/selfhost/file-image-store.js && node --check apps/selfhost/pin-auth.js && node --check apps/selfhost/server.js && node --check src/app-selfhost.js && node --check src/fridge-access.js && node --check src/fridge-items.js && node --check src/fridge-themes.js && node --check src/fridge-storage.js && node --check src/fridge-canvas.js && node --check src/app-local.js && node --check src/app-fridge.js && node --check server/index.js && node --test test/*.test.js"
   },
   "repository": {
     "type": "git",
@@ -35,6 +35,7 @@
     "@playwright/test": "^1.63.0"
   },
   "dependencies": {
-    "pino": "^10.3.1"
+    "pino": "^10.3.1",
+    "sharp": "^0.35.5"
   }
 }

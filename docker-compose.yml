@@ -12,8 +12,9 @@ services:
     environment:
       PORT: "4173"
       NODE_ENV: production
-      # Recommended: set this before exposing outside your LAN.
-      # SELFHOST_ADMIN_TOKEN: "change-me"
+      # Required on first start: manually choose exactly eight digits.
+      # Quote the value so leading zeros are preserved. No public setup flow.
+      FRIDGE_SUPERADMIN_PIN: "${FRIDGE_SUPERADMIN_PIN:?Set an eight-digit superadmin PIN}"
     volumes:
       - ./data:/app/server/data
     restart: unless-stopped

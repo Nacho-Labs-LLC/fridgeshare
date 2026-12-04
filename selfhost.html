@@ -18,7 +18,9 @@
       <section class="directory-create" aria-label="Create board">
         <input id="board-title" type="text" maxlength="80" placeholder="Kitchen board" aria-label="Board title">
         <input id="board-slug" type="text" maxlength="64" placeholder="kitchen-board" aria-label="Board slug">
-        <input id="admin-token" type="password" placeholder="Admin token" aria-label="Admin token">
+        <input id="board-admin-pin" type="password" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="off" placeholder="8-digit board admin PIN" aria-label="Board admin PIN">
+        <select id="board-editor-mode" aria-label="Board editor access"><option value="open">Open editing</option><option value="pin">Editor PIN required</option></select>
+        <input id="board-editor-pin" type="password" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="off" placeholder="8-digit editor PIN" aria-label="Board editor PIN" hidden>
         <button id="create-board" type="button">Create</button>
       </section>
 
@@ -29,6 +31,8 @@
       <div id="directory-status" class="directory-status" role="status"></div>
     </main>
 
+    <script src="/src/fridge-bounds.js"></script>
+    <script src="/src/fridge-access.js"></script>
     <script src="/src/app-selfhost.js"></script>
   </body>
 </html>

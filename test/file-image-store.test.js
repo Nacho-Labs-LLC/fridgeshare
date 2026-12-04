@@ -3,6 +3,8 @@ const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const sharp = require("sharp");
+const image = (format) => sharp({ create: { width: 2, height: 2, channels: 3, background: "red" } })[format]().toBuffer();
 
 const { FileImageStore, isValidAssetId } = require("../apps/selfhost/file-image-store");
 
@@ -13,7 +15,7 @@ function tempUploadDir() {
 test("file image store writes, reads, and deletes image bytes", async () => {
   const uploadDir = tempUploadDir();
   const store = new FileImageStore({ uploadDir });
-  const buffer = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+  const buffer = await image("png");
 
   try {
     const written = await store.write({ buffer, contentType: "image/png" });
@@ -47,12 +49,12 @@ test("file image store canonicalizes supported image extensions", async () => {
   const store = new FileImageStore({ uploadDir });
 
   try {
-    const jpeg = await store.write({ buffer: Buffer.from([0xff, 0xd8, 0xff, 0xdb]), contentType: "image/jpeg; charset=binary" });
+    const jpeg = await store.write({ buffer: await image("jpeg"), contentType: "image/jpeg; charset=binary" });
     assert.equal(jpeg.ok, true);
     assert.match(jpeg.assetId, /\.jpg$/);
     assert.equal(jpeg.contentType, "image/jpeg");
 
-    const webp = await store.write({ buffer: Buffer.from("RIFFxxxxWEBP", "ascii"), contentType: "IMAGE/WEBP" });
+    const webp = await store.write({ buffer: await image("webp"), contentType: "IMAGE/WEBP" });
     assert.equal(webp.ok, true);
     assert.match(webp.assetId, /\.webp$/);
     assert.equal(webp.contentType, "image/webp");

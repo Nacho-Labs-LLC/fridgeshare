@@ -1,10 +1,44 @@
+const { normalizeBounds, validBounds, itemWithinBounds } = require('../src/fridge-bounds');
 const MAX_ITEMS = 200;
 const MAX_DATA_URL_CHARS = 1_500_000;
 const MAX_NOTE_CHARS = 220;
+const NOTE_MIN_WIDTH = 120;
+const NOTE_MAX_WIDTH = 400;
+const NOTE_MIN_HEIGHT = 100;
+const NOTE_MAX_HEIGHT = 400;
+const NOTE_DEFAULT_SIZE = 176;
 const MAX_CAPTION_CHARS = 80;
 const MAX_STROKES = 100;
 const MAX_POINTS_PER_STROKE = 300;
 const MAX_CHANGE_RECORDS = 1000;
+const MAX_HISTORY_BYTES = 1024 * 1024;
+const MAX_STATE_BYTES = 4 * 1024 * 1024;
+const MAX_PERSISTED_BYTES = 8 * 1024 * 1024;
+
+function jsonBytes(value) {
+  return Buffer.byteLength(JSON.stringify(value), 'utf8');
+}
+
+function boardTooLarge() {
+  return { ok: false, status: 413, code: 'BOARD_TOO_LARGE', error: 'Fridge exceeds the board storage budget.' };
+}
+
+function boundHistory(changes, maxHistoryBytes = MAX_HISTORY_BYTES) {
+  let used = 2;
+  let start = changes.length;
+  while (start > 0 && changes.length - start < MAX_CHANGE_RECORDS) {
+    const size = jsonBytes(changes[start - 1]) + (start < changes.length ? 1 : 0);
+    if (used + size > maxHistoryBytes) break;
+    used += size;
+    start -= 1;
+  }
+  return changes.slice(start);
+}
+
+function checkBoardBudget(value, { maxStateBytes = MAX_STATE_BYTES } = {}) {
+  const { changes, ...state } = value;
+  return jsonBytes(state) > maxStateBytes ? boardTooLarge() : { ok: true };
+}
 const ITEM_ID_PATTERN = /^[a-z0-9_-]{8,80}$/i;
 const ASSET_ID_PATTERN = /^[A-Za-z0-9_-]{32}\.(?:png|jpg|gif|webp)$/;
 const IMAGE_DATA_URL_PATTERN = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,/i;
@@ -24,25 +58,54 @@ function normalizeSavedBoard(value, id) {
     id,
     revision: getRevision(value),
     theme: typeof value.theme === "string" ? value.theme : "classic-white",
-    editToken: typeof value.editToken === "string" ? value.editToken : "",
+    title: typeof value.title === "string" ? value.title : id,
+    editorMode: value.editorMode === "open" ? "open" : "pin",
+    generation: typeof value.generation === "string" ? value.generation : null,
     ...(savedAt ? { savedAt } : {}),
     ...(updatedAt ? { updatedAt } : {}),
+    bounds: normalizeBounds(value.bounds, items),
     items,
     changes: normalizeChanges(value.changes),
   };
 }
 
 function publicBoardState(value) {
-  const { editToken, changes, ...publicValue } = value;
-  return publicValue;
+  // Explicit allowlist: adding private metadata must never expose it publicly.
+  return {
+    version: value.version, id: value.id, revision: getRevision(value),
+    title: value.title, editorMode: value.editorMode, generation: value.generation || null,
+    theme: value.theme, savedAt: value.savedAt, updatedAt: value.updatedAt,
+    bounds: normalizeBounds(value.bounds, value.items),
+    items: (value.items || []).map((item, index) => validateItem(item, index)).filter((result) => result.ok).map((result) => result.value),
+  };
 }
 
 function publicBoardChanges(value, sinceRevision) {
   const changes = normalizeChanges(value && value.changes);
-  return changes.filter((change) => change.revision > sinceRevision);
+  return changes.filter((change) => change.revision > sinceRevision).map((change) => ({
+    ...change, ops: change.ops.map(publicBoardOp).filter(Boolean),
+  }));
 }
 
-function validateBoardState(value) {
+function publicBoardOp(op) {
+  if (!op || typeof op !== "object") return null;
+  if (op.type === "item.add") {
+    const item = validateItem(op.item);
+    return item.ok ? { type: "item.add", item: item.value } : null;
+  }
+  if (op.type === "board.setTheme") {
+    const theme = validateTokenString(op.theme, 48);
+    return theme ? { type: op.type, theme } : null;
+  }
+  const id = validateItemId(op.id);
+  if (!id) return null;
+  if (["item.delete", "item.bringToFront"].includes(op.type)) return { type: op.type, id };
+  if (op.type === "item.setLocked" && typeof op.locked === "boolean") return { type: op.type, id, locked: op.locked };
+  if (op.type === "item.update") return { type: op.type, id, patch: sanitizeItemPatch(op.patch) || {} };
+  return null;
+}
+
+function validateBoardState(value, options = {}) {
   if (!value || typeof value !== "object" || !Array.isArray(value.items)) {
     return { ok: false, error: "Invalid fridge state." };
   }
@@ -51,21 +114,36 @@ function validateBoardState(value) {
   }
 
   const items = [];
+  const itemIds = new Set();
   for (let index = 0; index < value.items.length; index += 1) {
     const result = validateItem(value.items[index], index);
     if (!result.ok) {
       return result;
     }
+    if (itemIds.has(result.value.id)) return { ok: false, error: 'Item id already exists.' };
+    itemIds.add(result.value.id);
     items.push(result.value);
   }
 
+  if (Object.prototype.hasOwnProperty.call(value, 'bounds') && !validBounds(value.bounds)) {
+    return { ok: false, error: 'Invalid fridge bounds.' };
+  }
+  const bounds = normalizeBounds(value.bounds, items);
+  if (items.some(item => !itemWithinBounds(item, bounds))) return outOfBounds();
+  const budget = checkBoardBudget({ theme: validateTokenString(value.theme, 48) || 'classic-white', bounds, items }, options);
+  if (!budget.ok) return budget;
   return {
     ok: true,
     value: {
       theme: validateTokenString(value.theme, 48) || "classic-white",
+      bounds,
       items,
     },
   };
+}
+
+function outOfBounds() {
+  return { ok: false, status: 400, code: 'OUT_OF_BOUNDS', error: 'Item must fit inside the fridge surface.' };
 }
 
 function validateItem(item, index = 0) {
@@ -78,13 +156,20 @@ function validateItem(item, index = 0) {
     return { ok: false, error: "Unsupported fridge item type." };
   }
 
+  // Sticky notes are user-resizable, so they get tighter, per-axis bounds than other items.
+  const isNote = type === "note";
   const base = {
     id: validateItemId(item.id) || makeLegacyItemId(item, index),
+    locked: item.locked === true,
     type,
     x: finiteNumber(item.x, -100000, 100000, 0),
     y: finiteNumber(item.y, -100000, 100000, 0),
-    width: finiteNumber(item.width, 24, 1000, 100),
-    height: finiteNumber(item.height, 24, 1000, 100),
+    width: isNote
+      ? finiteNumber(item.width, NOTE_MIN_WIDTH, NOTE_MAX_WIDTH, NOTE_DEFAULT_SIZE)
+      : finiteNumber(item.width, 24, 1000, 100),
+    height: isNote
+      ? finiteNumber(item.height, NOTE_MIN_HEIGHT, NOTE_MAX_HEIGHT, NOTE_DEFAULT_SIZE)
+      : finiteNumber(item.height, 24, 1000, 100),
     rotation: finiteNumber(item.rotation, -Math.PI * 4, Math.PI * 4, 0),
   };
 
@@ -107,6 +192,7 @@ function validateItem(item, index = 0) {
       value: {
         ...base,
         text: String(item.text || "").slice(0, MAX_NOTE_CHARS),
+        ...(typeof item.link === "string" && /^https:\/\/(?:fridgeshare\.com|github\.com\/nacho-labs-llc\/fridgeshare)(?:[/?#][^\s]*)?$/.test(item.link) ? { link: item.link } : {}),
         color: validateColor(item.color) || "#ffe98a",
         paperStyle: validateTokenString(item.paperStyle, 48) || "yellow-sticky",
         sizePreset: validateTokenString(item.sizePreset, 32) || "",
@@ -151,7 +237,7 @@ function validateItem(item, index = 0) {
   };
 }
 
-function applyBoardOps(saved, input) {
+function applyBoardOps(saved, input, { canManage = true, maxHistoryBytes = MAX_HISTORY_BYTES, maxStateBytes = MAX_STATE_BYTES } = {}) {
   if (!saved || typeof saved !== "object") {
     return { ok: false, error: "Saved board state is required." };
   }
@@ -170,13 +256,12 @@ function applyBoardOps(saved, input) {
     return { ok: false, error: "Valid opId is required." };
   }
 
-  const existingChange = Array.isArray(saved.changes)
-    ? saved.changes.find((change) => change.opId === opId)
-    : null;
+  const retainedChanges = boundHistory(normalizeChanges(saved.changes), maxHistoryBytes);
+  const existingChange = retainedChanges.find((change) => change.opId === opId);
   if (existingChange) {
     return {
       ok: true,
-      value: saved,
+      value: { ...saved, changes: retainedChanges },
       change: existingChange,
       duplicate: true,
     };
@@ -184,6 +269,7 @@ function applyBoardOps(saved, input) {
 
   const next = {
     ...saved,
+    bounds: normalizeBounds(saved.bounds, saved.items),
     theme: validateTokenString(saved.theme, 48) || "classic-white",
     items: Array.isArray(saved.items) ? saved.items.map((item, index) => ensureItemId(item, index)).filter(Boolean) : [],
     changes: normalizeChanges(saved.changes),
@@ -191,6 +277,21 @@ function applyBoardOps(saved, input) {
   const appliedOps = [];
 
   for (const op of input.ops) {
+    if (!canManage && op && typeof op === "object") {
+      let targetId = op.id;
+      if (op.type === "item.add") {
+        const normalized = validateItem(op.item);
+        if (!normalized.ok) return normalized;
+        targetId = normalized.value.id;
+      }
+      const target = next.items.find((item) => item.id === targetId);
+      if (op.type === "board.setTheme" || op.type === "item.setLocked" ||
+          (op.type === "item.add" && op.item && op.item.locked === true) ||
+          (op.patch && Object.prototype.hasOwnProperty.call(op.patch, "locked")) ||
+          (target && target.locked)) {
+        return { ok: false, status: 403, code: target && target.locked ? "ITEM_LOCKED" : "FORBIDDEN", error: "Administrator permission required for locked items or board settings." };
+      }
+    }
     const result = applyBoardOp(next, op);
     if (!result.ok) {
       return result;
@@ -198,6 +299,7 @@ function applyBoardOps(saved, input) {
     if (result.value) {
       appliedOps.push(result.value);
     }
+    if (next.items.length > MAX_ITEMS) return { ok: false, error: `Fridge can contain at most ${MAX_ITEMS} items.` };
   }
 
   if (appliedOps.length < 1) {
@@ -218,9 +320,11 @@ function applyBoardOps(saved, input) {
   next.revision = revision;
   next.savedAt = now;
   next.updatedAt = now;
-  next.changes = [...next.changes, change].slice(-MAX_CHANGE_RECORDS);
+  next.changes = boundHistory([...retainedChanges, change], maxHistoryBytes);
+  const budget = checkBoardBudget(next, { maxStateBytes });
+  if (!budget.ok) return budget;
 
-  return { ok: true, value: next, change, duplicate: false };
+  return { ok: true, value: next, change: next.changes.includes(change) ? change : null, duplicate: false };
 }
 
 function applyBoardOp(state, op) {
@@ -242,12 +346,11 @@ function applyBoardOp(state, op) {
     if (!result.ok) {
       return result;
     }
-    const existingIndex = state.items.findIndex((item) => item.id === result.value.id);
-    if (existingIndex >= 0) {
-      state.items[existingIndex] = result.value;
-    } else {
-      state.items.push(result.value);
+    if (state.items.some((item) => item.id === result.value.id)) {
+      return { ok: false, error: "Item id already exists." };
     }
+    if (!itemWithinBounds(result.value, state.bounds)) return outOfBounds();
+    state.items.push(result.value);
     return { ok: true, value: { type: "item.add", item: result.value } };
   }
 
@@ -257,6 +360,12 @@ function applyBoardOp(state, op) {
   }
 
   const index = state.items.findIndex((item) => item.id === id);
+  if (op.type === "item.setLocked") {
+    if (typeof op.locked !== "boolean") return { ok: false, error: "locked must be a boolean." };
+    if (index < 0) return { ok: false, error: "Item not found." };
+    state.items[index] = { ...state.items[index], locked: op.locked };
+    return { ok: true, value: { type: "item.setLocked", id, locked: op.locked } };
+  }
   if (op.type === "item.delete") {
     if (index >= 0) {
       state.items.splice(index, 1);
@@ -276,8 +385,15 @@ function applyBoardOp(state, op) {
     if (!result.ok) {
       return result;
     }
+    if (["x", "y", "width", "height", "rotation"].some(key => key in patch) && !itemWithinBounds(result.value, state.bounds)) return outOfBounds();
     state.items[index] = result.value;
-    return { ok: true, value: { type: "item.update", id, patch } };
+    // Replay exactly the validated values; never retain ignored or raw input.
+    const canonicalPatch = {};
+    for (const key of Object.keys(patch)) {
+      if (Object.prototype.hasOwnProperty.call(result.value, key)) canonicalPatch[key] = result.value[key];
+    }
+    if (!Object.keys(canonicalPatch).length) return { ok: true, value: null };
+    return { ok: true, value: { type: "item.update", id, patch: canonicalPatch } };
   }
 
   if (op.type === "item.bringToFront") {
@@ -316,17 +432,35 @@ function normalizeChanges(value) {
   if (!Array.isArray(value)) {
     return [];
   }
-  return value
-    .filter((change) => change && Number.isSafeInteger(change.revision) && Array.isArray(change.ops) && validateOpId(change.opId))
-    .slice(-MAX_CHANGE_RECORDS)
-    .map((change) => ({
+  let changes = [];
+  for (const change of value.slice(-MAX_CHANGE_RECORDS)) {
+    // Untrusted legacy history cannot be replayed faithfully after truncation.
+    // Drop its prefix instead; the feed's revision gap requires a snapshot.
+    if (!change || !Number.isSafeInteger(change.revision) || !Array.isArray(change.ops) || !validateOpId(change.opId) ||
+        change.ops.some(op => !publicBoardOp(op) || (op.type === 'item.update' && !isCanonicalPatch(op.patch)))) {
+      changes = [];
+      continue;
+    }
+    if (changes.length && changes.at(-1).revision !== change.revision - 1) changes = [];
+    changes.push({
       revision: change.revision,
       baseRevision: Number.isSafeInteger(change.baseRevision) ? change.baseRevision : null,
       opId: change.opId,
       clientId: validateTokenLike(change.clientId, 96),
-      createdAt: typeof change.createdAt === "string" ? change.createdAt : "",
-      ops: change.ops,
-    }));
+      createdAt: typeof change.createdAt === "string" ? change.createdAt.slice(0, 80) : "",
+      ops: change.ops.map(publicBoardOp),
+    });
+  }
+  return boundHistory(changes);
+}
+
+function isCanonicalPatch(patch) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return false;
+  return ['note', 'alphabet', 'emoji', 'polaroid', 'dryEraseBoard'].some(type => {
+    const result = validateItem({ type, src: '/api/demo-assets/cat.jpg', ...patch });
+    return result.ok && Object.keys(patch).every(key => Object.prototype.hasOwnProperty.call(sanitizeItemPatch(patch), key) &&
+      Object.prototype.hasOwnProperty.call(result.value, key) && JSON.stringify(patch[key]) === JSON.stringify(result.value[key]));
+  });
 }
 
 function ensureItemId(item, index = 0) {
@@ -364,6 +498,9 @@ function validatePhotoSrc(value) {
     if (value.length > MAX_DATA_URL_CHARS) {
       return { ok: false, error: "Photo data is too large." };
     }
+    return { ok: true, value };
+  }
+  if (/^\/api\/demo-assets\/(?:cat|dog)\.jpg$/.test(value)) {
     return { ok: true, value };
   }
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value) || value.startsWith("//")) {
@@ -428,6 +565,13 @@ module.exports = {
   getRevision,
   ITEM_ID_PATTERN,
   MAX_CHANGE_RECORDS,
+  MAX_HISTORY_BYTES,
+  MAX_STATE_BYTES,
+  MAX_PERSISTED_BYTES,
+  jsonBytes,
+  boardTooLarge,
+  boundHistory,
+  checkBoardBudget,
   normalizeSavedBoard,
   normalizeSavedFridge: normalizeSavedBoard,
   publicBoardState,
