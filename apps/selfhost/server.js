@@ -117,10 +117,10 @@ function securityHeaders(extra = {}) {
 }
 function send(response, status, body, headers = {}) { response.writeHead(status, securityHeaders(headers)); response.end(body); }
 function sendJson(response, status, value, headers = {}) {
-  // Keep exception-derived JSON on an explicitly typed sink, not the generic
-  // binary response path. Callers cannot override its non-HTML content type.
+  // Keep exception-derived JSON explicitly typed and escape HTML metacharacters
+  // on the wire without changing any JSON.parse value (unlike HTML entities).
   response.writeHead(status, securityHeaders({ ...headers, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }));
-  response.end(JSON.stringify(value));
+  response.end(JSON.stringify(value).replace(/[<>&]/g, (character) => ({ '<': '\\u003c', '>': '\\u003e', '&': '\\u0026' })[character]));
 }
 function checkPinRate(key, limit = 5) {
   if (auth.throttle(key, limit)) return;

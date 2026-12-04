@@ -15,7 +15,8 @@ const { server } = require('../apps/selfhost/server');
 let base;
 async function req(url, method = 'GET', value, session) {
   const response = await fetch(base + url, { method, headers: { 'Content-Type': 'application/json', ...(session === undefined ? {} : { 'X-Fridge-Session': session }) }, ...(value === undefined ? {} : { body: JSON.stringify(value) }) });
-  return { status: response.status, body: await response.json(), headers: response.headers };
+  const raw = await response.text();
+  return { status: response.status, body: JSON.parse(raw), raw, headers: response.headers };
 }
 function error(result, status, code) {
   assert.equal(result.status, status, JSON.stringify(result.body));
@@ -44,15 +45,27 @@ test.after(async () => { await new Promise((resolve) => server.close(resolve)); 
 test('exception messages remain JSON data, never HTML, and internal details stay private', async () => {
   const { FileBoardStore } = require('../apps/selfhost/file-board-store');
   const original = FileBoardStore.prototype.read;
-  const message = '<img src=x onerror="alert(1)"> & exception detail';
+  const messages = [
+    '<img src=x onerror="alert(1)"> & exception detail',
+    '</script><ScRiPt>alert(1)</ScRiPt><!-- &lt;svg/onload=alert(2)&gt;',
+    'Ordinary text: "quotes", \'apostrophe\', \\backslash, literal \\u003c, café 🧊\nnext line',
+  ];
   try {
-    for (const statusCode of [400, undefined]) {
-      FileBoardStore.prototype.read = async () => { throw Object.assign(new Error(message), { statusCode }); };
+    for (const message of messages) for (const statusCode of [400, undefined]) {
+      FileBoardStore.prototype.read = async () => { throw Object.assign(new Error(message), { statusCode, retryAfter: 7 }); };
       const result = await req('/api/boards/open-board');
       assert.equal(result.status, statusCode || 500);
       assert.equal(result.headers.get('content-type'), 'application/json; charset=utf-8');
+      assert.equal(result.headers.get('cache-control'), 'no-store');
       assert.equal(result.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(result.headers.get('retry-after'), '7');
       assert.match(result.headers.get('content-security-policy'), /object-src 'none'/);
+      assert.doesNotMatch(result.raw, /[<>&]/, 'HTML-sensitive characters must be JSON Unicode escapes on the wire');
+      if (statusCode && message.startsWith('<img')) {
+        assert.ok(result.raw.includes('\\u003cimg'));
+        assert.ok(result.raw.includes('\\u003e'));
+        assert.ok(result.raw.includes('\\u0026'));
+      }
       assert.deepEqual(result.body, { error: statusCode ? message : 'Internal server error.', code: statusCode ? 'INVALID_REQUEST' : 'INTERNAL_ERROR' });
     }
   } finally { FileBoardStore.prototype.read = original; }
