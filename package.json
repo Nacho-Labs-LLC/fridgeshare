@@ -32,7 +32,7 @@
   },
   "license": "MIT",
   "devDependencies": {
-    "@playwright/test": "^1.63.0"
+    "@playwright/test": "^1.65.2"
   },
   "dependencies": {
     "pino": "^10.4.0",
